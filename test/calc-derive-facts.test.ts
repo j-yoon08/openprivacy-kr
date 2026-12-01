@@ -103,3 +103,25 @@ test('자체·직접 운영과 국내 보관, 비공개 CCTV를 위탁·국외 �
     ['outsourcing', ['예시결제대행사(결제 처리 위탁)']], ['overseas', ['미국 예시클라우드']],
   ])
 })
+
+test('국내 보관을 적은 문장 안에서도 국외 이전 구절은 그 구절을 근거로 제안한다', () => {
+  const overseas = (value: string) => deriveFacts(collections.flows.parse([{ id: 'F1', name: '회원 관리', overseas: value }]), {})
+    .filter(r => r.fact === 'overseas').flatMap(r => r.evidence.map(e => [e.field, e.word]))
+  assert.deepEqual(overseas('국내 AWS 서울 리전 보관, 미국 본사 조회'), [['국외 이전', '미국 본사 조회']])
+  assert.deepEqual(overseas('국내 백업 후 미국 AWS US-East 저장'), [['국외 이전', '미국 AWS US-East 저장']])
+  assert.deepEqual(overseas('국내 보관 및 해외 백업'), [['국외 이전', '해외 백업']])
+  assert.deepEqual(overseas('국내 서버와 일본 도쿄 리전'), [['국외 이전', '일본 도쿄 리전']])
+  assert.deepEqual(overseas('국내 서버 및 백업 서버'), [])
+  assert.deepEqual(overseas('국내 IDC·재해복구 센터'), [])
+})
+
+test('비공개·이동형 CCTV와 함께 적은 공개 고정형 CCTV는 제안한다', () => {
+  const cctv = (systems: string) => deriveFacts(collections.flows.parse([{ id: 'F1', name: '매장 관리', systems }]), {})
+    .filter(r => r.fact === 'cctv').flatMap(r => r.evidence.map(e => [e.field, e.word]))
+  assert.deepEqual(cctv('비공개 CCTV 및 매장 입구 공개 CCTV'), [['처리 시스템', 'CCTV']])
+  assert.deepEqual(cctv('비공개 서버실 CCTV 및 로비 공개 CCTV'), [['처리 시스템', 'CCTV']])
+  assert.deepEqual(cctv('이동형 CCTV 및 고정형 CCTV'), [['처리 시스템', 'CCTV']])
+  assert.deepEqual(cctv('이동형·고정형 영상정보처리기기'), [['처리 시스템', '고정형 영상정보처리기기']])
+  assert.deepEqual(cctv('이동형 CCTV와 비공개 CCTV'), [])
+  assert.deepEqual(cctv('비공개 CCTV / 이동형 CCTV'), [])
+})
