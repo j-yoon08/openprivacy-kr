@@ -219,3 +219,13 @@ test('시작 안내: 판정을 많이 여는 상황 질문, 법적 의무부터 
   const total = start.domains.reduce((n, d) => n + d.applicable, 0)
   assert.equal(total, checks.filter((c) => c.status !== 'na').length)
 })
+
+test('숫자 상한 점검: 기한형(즉시=0)과 자동 업데이트 0은 충족, 주기형 0은 수행하지 않음으로 본다', () => {
+  const { ws } = setup({ revenue: 2000 })
+  ws.save('answers', { 'ops-malware-update-days': { value: 0 }, 'inc-notify-hours': { value: 0 }, 'prv-request-days': { value: 0 }, 'acc-review': { value: 0 } })
+  const st = (id: string) => assess(catalog, ws.load(), ws, day).checks.find((c) => c.check.id === id)!.status
+  assert.notEqual(st('ops-malware-update-days'), 'gap')
+  assert.notEqual(st('inc-notify-hours'), 'gap')
+  assert.notEqual(st('prv-request-days'), 'gap')
+  assert.equal(st('acc-review'), 'gap')
+})
