@@ -52,11 +52,23 @@ function fineBasis(item: string): string | undefined {
 
 const circled = '①②③④⑤⑥⑦⑧⑨⑩'
 const criminalArticles = new Set(['제70조', '제71조', '제72조', '제73조'])
-/** 조문별 점검 항. null이면 항을 특정하지 않은 조문 단위 점검입니다. */
-type Scope = Map<string, Set<number> | null>
+/** 항 번호(0이면 항 없는 조문의 호) → 점검한 호(null이면 그 항 전체) */
+type Paras = Map<number, Set<string> | null>
+/** 조문별 점검 범위. null이면 항을 특정하지 않은 조문 단위 연결(기준 조문, points 없음),
+ * 빈 Map이면 항 없이 조문만 적은 point(예: "영 제43조① …")로, 항을 적은 제재와는 연결하지 않습니다. */
+type Scope = Map<string, Paras | null>
+
+const range = (from: number, to: number) => Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i)
+/** "1·2", "3~5", "14의2" 같은 호 표기 */
+function pointItems(text: string): string[] {
+  return text.split('·').flatMap((part) => {
+    const span = /^(\d+)~(\d+)$/.exec(part)
+    return span ? range(Number(span[1]), Number(span[2])).map(String) : [part]
+  })
+}
 
 let pointIndex: Map<string, Scope> | undefined
-/** catalog/frameworks/pipa.yaml의 points에서 점검별로 조문과 항(①…⑩)을 모읍니다. */
+/** catalog/frameworks/pipa.yaml의 points에서 점검별로 조문과 항(①…⑩)·호를 모읍니다. */
 function checkScopes(): Map<string, Scope> {
   if (pointIndex) return pointIndex
   const framework = z.object({
@@ -66,50 +78,81 @@ function checkScopes(): Map<string, Scope> {
   for (const { id, points } of framework.requirements) {
     if (!/^제\d+조(?:의\d+)?$/.test(id)) continue
     for (const point of points ?? []) {
-      const marks = /^[①-⑩]+/.exec(point.text)?.[0]
-      const paras = marks ? [...marks].map((m) => circled.indexOf(m) + 1) : null
+      const head = /^(?:([①-⑩]+)(\d+(?:의\d+)?(?:[·~]\d+(?:의\d+)?)*)?|(\d+(?:의\d+)?(?:[·~]\d+(?:의\d+)?)*)(?=\s))/.exec(point.text)
+      const paras = head?.[1] ? [...head[1]].map((m) => circled.indexOf(m) + 1) : head?.[3] ? [0] : []
+      // 호는 항이 하나일 때("③2" → 제3항제2호) 또는 항 없는 조문("2 …" → 제59조제2호)에서 읽습니다.
+      const items = head?.[3] ? pointItems(head[3]) : head?.[2] && paras.length === 1 ? pointItems(head[2]) : null
       for (const check of point.checks) {
         const scope = pointIndex.get(check) ?? new Map()
         pointIndex.set(check, scope)
-        const prev = scope.get(id)
-        scope.set(id, prev === null || !paras ? null : new Set([...(prev ?? []), ...paras]))
+        const article: Paras = scope.get(id) ?? new Map()
+        scope.set(id, article)
+        for (const para of paras) {
+          const prev = article.get(para)
+          article.set(para, prev === null || !items ? null : new Set([...(prev ?? []), ...items]))
+        }
       }
     }
   }
   return pointIndex
 }
 
-const range = (from: number, to: number) => Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i)
-/** "법 제34조제1항 또는 같은 조 제2항을 위반하여"처럼 위반 조문과 항을 읽습니다. 항이 없으면 조문 전체입니다. */
-function violatedParagraphs(text: string): { article: string; paras: number[] }[] {
+const sep = '(?:[ㆍ·]|, ?| 또는 | 및 )'
+const itemPattern = `제\\d+호(?:의\\d+)?(?:부터 제\\d+호(?:의\\d+)?까지)?`
+const paraPattern = `제(\\d+)항((?:${sep}?${itemPattern})*)(?:부터 제(\\d+)항까지)?`
+const paraNoCapture = paraPattern.replace(/\((?!\?)/g, '(?:')
+const mention = new RegExp(`(제\\d+조(?:의\\d+)?|같은 조 ?)((?:(?:${paraNoCapture}|${itemPattern})${sep}?)*)`, 'g')
+interface Mention { article: string; paras: { para: number; items: string[] }[] }
+
+function parseItems(text: string): string[] {
+  return [...text.matchAll(/제(\d+)호(의\d+)?(?:부터 제(\d+)호(의\d+)?까지)?/g)].flatMap((i) =>
+    i[3] && !i[2] && !i[4] ? range(Number(i[1]), Number(i[3])).map(String)
+      : i[3] ? [i[1]! + (i[2] ?? ''), i[3] + (i[4] ?? '')]
+      : [i[1]! + (i[2] ?? '')],
+  )
+}
+
+/** "법 제34조제1항 또는 같은 조 제2항을 위반하여"처럼 위반 조문·항·호를 읽습니다. 항이 없으면 조문 전체, 호가 없으면 항 전체입니다. */
+function violatedParagraphs(text: string): Mention[] {
   const clean = text.replace(/\([^)]*준용[^)]*\)/g, '')
   const cut = clean.search(/위반|따르지|소홀히|따른 시정|를 받지/)
   const head = cut > 0 ? clean.slice(0, cut) : clean
-  const out: { article: string; paras: number[] }[] = []
+  const out: Mention[] = []
   let last = ''
-  const mention = /(제\d+조(?:의\d+)?|같은 조 ?)((?:제\d+항(?:제\d+호(?:의\d+)?)?(?:부터 제\d+항까지)?(?:ㆍ|, ?| 또는 | 및 )?)*)/g
   for (const m of head.matchAll(mention)) {
     const article = m[1]!.startsWith('같은 조') ? last : m[1]!
     if (!article) continue
     last = article
-    const paras = [...m[2]!.matchAll(/제(\d+)항(?:제\d+호(?:의\d+)?)?(?:부터 제(\d+)항까지)?/g)]
-      .flatMap((p) => p[2] ? range(Number(p[1]), Number(p[2])) : [Number(p[1])])
+    const paras = [...m[2]!.matchAll(new RegExp(paraPattern, 'g'))].flatMap((p) =>
+      p[3] ? range(Number(p[1]), Number(p[3])).map((para) => ({ para, items: [] as string[] }))
+        : [{ para: Number(p[1]), items: parseItems(p[2]!) }],
+    )
+    if (!paras.length) {
+      const bareItems = parseItems(m[2]!)
+      if (bareItems.length) paras.push({ para: 0, items: bareItems })
+    }
     out.push({ article, paras })
   }
   return out
 }
 
-/** 점검한 항을 위반 대상으로 적은 제재인지 봅니다. 해당 조문을 직접 적지 않았으면(범위 표기 등) 조문 단위 연결을 유지합니다. */
+/** 점검한 항·호를 위반 대상으로 적은 제재인지 봅니다. 해당 조문을 직접 적지 않았으면(범위 표기 등) 조문 단위 연결을 유지합니다.
+ * 항을 적지 않은 제재는 그 조문의 모든 점검과, 항을 적은 제재는 그 항을 점검한 경우에만, 호까지 적었으면 점검한 호와 겹칠 때만 연결합니다. */
 function inScope(text: string, scope: Scope): boolean {
   const named = violatedParagraphs(text).filter((m) => scope.has(m.article))
   if (!named.length) return true
   return named.some(({ article, paras }) => {
     const want = scope.get(article)
-    return !want || !paras.length || paras.some((p) => want.has(p))
+    if (!want || !paras.length) return true
+    return paras.some(({ para, items }) => {
+      if (!want.has(para)) return false
+      const wantItems = want.get(para)
+      return !wantItems || !items.length || items.some((i) => wantItems.has(i))
+    })
   })
 }
 
-/** assess가 제재를 연결한 조문과 호를 유지하되, pipa.yaml points가 항을 정한 점검은 그 항의 제재만 남깁니다. 준용 설명의 수탁자 조문은 독립 위반이 아니다. */
+/** assess가 제재를 연결한 조문과 호를 유지하되, pipa.yaml points가 항·호를 정한 점검은 그 범위의 제재만 남깁니다. 준용 설명의 수탁자 조문은 독립 위반이 아니다. */
 export function calculateFines(assessment: Pick<Assessment, 'checks'>, rules: FineRules): FineExposure {
   const gaps: FineGap[] = []
   for (const { check, status, legal, sanctions } of assessment.checks) {
@@ -163,15 +206,17 @@ export function renderFines(report: FineExposure): string {
     for (const s of gap.surcharges) {
       lines.push(`- 과징금 요건 확인 (법 ${s.article}${s.item}) · ${s.text.replace(/^\d+(?:의\d+)?\. /, '')}`)
     }
-    if (!gap.fines.length && !gap.surcharges.length) {
-      if (!gap.criminal.length) lines.push('연결된 과태료·과징금 기준을 확인할 수 없습니다.')
-      else {
-        const refs = gap.criminal.map((s) => `법 ${s.article}${itemRef(s.item)}`)
-        lines.push(`과태료·과징금 기준은 없고 형사처벌 조항이 있습니다: ${refs.join(', ')}`)
-        for (const [i, s] of gap.criminal.entries()) {
-          lines.push(`- ${refs[i]} · ${s.text.replace(/^\d+(?:의\d+)?\. /, '')}${s.lead ? ` (${s.lead})` : ''}`)
-        }
+    if (gap.criminal.length) {
+      const refs = gap.criminal.map((s) => `법 ${s.article}${itemRef(s.item)}`)
+      const head = gap.fines.length || gap.surcharges.length
+        ? '형사처벌 조항'
+        : '과태료·과징금 기준은 없고 형사처벌 조항이 있습니다'
+      lines.push(`${head}: ${refs.join(', ')}`)
+      for (const [i, s] of gap.criminal.entries()) {
+        lines.push(`- ${refs[i]} · ${s.text.replace(/^\d+(?:의\d+)?\. /, '')}${s.lead ? ` (${s.lead})` : ''}`)
       }
+    } else if (!gap.fines.length && !gap.surcharges.length) {
+      lines.push('연결된 과태료·과징금 기준을 확인할 수 없습니다.')
     }
   }
   if (report.gaps.some((g) => g.surcharges.length)) {

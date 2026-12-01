@@ -155,12 +155,21 @@ test('항 표시 없이 시행령을 인용한 점검은 그 조문의 다른 �
   const days = fineOf('prv-request-days').gaps[0]!
   assert.ok(days.fines.some((r) => r.label === '포'))
   assert.deepEqual(days.criminal.map((s) => s.item), ['① 1호', '① 2호'])
-  // 제29조 항 없는 점검(영 제30조①5)은 항 없이 제29조를 적은 과태료와 계속 연결
-  const log = calculateFines({ checks: [{ ...gapOf('log-retention') }] }, rules).gaps[0]!
-  assert.ok(log.fines.some((r) => /제29조/.test(r.violation)), 'log-retention 제29조 과태료')
+  // 제29조 항 없는 점검(영 제30조①5)은 기준 조문 없이도 항 없이 제29조를 적은 과태료·과징금과 계속 연결
+  const baseLog = gapOf('log-retention')
+  const logOnly29 = calculateFines({
+    checks: [{ ...baseLog, check: { ...baseLog.check, map: { ...baseLog.check.map, pipa: ['제29조'] } }, sanctions: sanctionsFor(book, ['제29조']) }],
+  }, rules).gaps[0]!
+  assert.ok(logOnly29.fines.some((r) => /제29조/.test(r.violation)), 'log-retention 제29조 단독 과태료')
+  assert.deepEqual(logOnly29.surcharges.map((s) => s.item), ['① 9호'])
 })
 
 test('점검이 항과 호를 정하면 같은 항의 다른 호 과태료는 붙이지 않는다', () => {
   // 제31조③2 신고: ③1 이사회 의결(퍼목)·①⑩(터목)은 제외
   assert.deepEqual(fineOf('gov-cpo-report-months').gaps[0]!.fines.map((r) => r.label), ['허'])
+  // 제31조③1·③2를 모두 점검하는 항목은 퍼목·허목 모두 유지
+  assert.deepEqual(fineOf('gov-cpo-report').gaps[0]!.fines.map((r) => r.label), ['퍼', '허'])
+  // 항 없이 호만 있는 제59조: 2호만 점검하는 ppl-nda는 제71조제9호만, 1·2·3호 전체 prv-prohibited는 세 조항 모두 연결
+  assert.deepEqual(fineOf('ppl-nda').gaps[0]!.criminal.map((s) => `${s.article}${s.item}`), ['제71조9호'])
+  assert.deepEqual(fineOf('prv-prohibited').gaps[0]!.criminal.map((s) => `${s.article}${s.item}`), ['제71조9호', '제71조10호', '제72조2호'])
 })
