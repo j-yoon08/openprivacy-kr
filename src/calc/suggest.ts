@@ -137,7 +137,8 @@ export function suggestAnswers(catalog: Catalog, data: WorkspaceData, assessment
     const suggested = items.some(s => s.suggested === 'no') ? 'no' : items.some(s => s.suggested === 'yes') ? 'yes' : 'partial'
     const current = data.answers[check.id]?.value
     out.push({
-      checkId: check.id, need: check.need, suggested, current, disagrees: current !== undefined && current !== suggested,
+      checkId: check.id, need: check.need, suggested, current,
+      disagrees: suggested === 'no' && (current === 'yes' || current === 'partial'),
       reason: [...new Set(items.map(s => s.reason))].join(' '), sources: [...new Set(items.flatMap(s => s.sources))],
     })
   }
@@ -151,7 +152,8 @@ export function renderSuggestions(suggestions: readonly Suggestion[]): string {
   const lines = ['# 점검 답변 제안', '']
   if (!suggestions.length) return [...lines, '현재 자료로 제안할 답변이 없습니다.'].join('\n')
   for (const s of suggestions) {
-    lines.push(`- **${names[s.suggested]}** · ${markdownText(s.need)} (${s.checkId})`)
+    const label = s.suggested === 'partial' && s.current === 'yes' ? '기존 답변 ‘예’의 보충 근거' : names[s.suggested]
+    lines.push(`- **${label}** · ${markdownText(s.need)} (${s.checkId})`)
     if (s.disagrees && s.current !== undefined)
       lines.push(`  - 기존 답변과 다름 · 기존 답변은 ${typeof s.current === 'number' ? s.current : names[s.current]}입니다.`)
     lines.push(`  - ${markdownText(s.reason)}`, `  - 출처 · ${s.sources.map(markdownText).join(', ')}`)
