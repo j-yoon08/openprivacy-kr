@@ -35,10 +35,19 @@ const marketing = /마케팅(?!팀|부서)|광고성\s*(?:정보|문자|메일)|
 const adultOrGuardian = /(?:만\s*)?14\s*세\s*이상\s*아동|(?:(?:만\s*)?14\s*세\s*미만\s*)?아동(?:의)?\s*(?:보호자|부모|상담사|지도사|복지사)/g
 const cctv = /\bCCTV\b|고정형\s*영상정보처리기기/gi
 const placeholder = /^(?:[-–—?]|n\/?a|미정|모름|미입력|미확인|확인\s*필요|작성\s*필요|미작성|해당\s*(?:사항\s*)?없(?:음|습니다)?|없(?:음|습니다)?|아니오)$/i
-const negative = /(?:미(?:수집|처리|보관|저장|제공|이전|위탁|운영|사용|이용)|(?:수집|처리|보관|저장|제공|이전|위탁|운영|사용|이용|해당)\s*(?:하지\s*않|안\s*함|없)|없(?:음|습니다)(?:$|[\s)])|제외|금지)/
+const negative = /(?:미(?:수집|처리|보관|저장|제공|이전|위탁|운영|사용|이용)|(?:수집|처리|보관|저장|제공|이전|위탁|운영|사용|이용|해당)\s*(?:하지\s*(?:않|아니)|안\s*함|없|아니함)|없(?:음|습니다)(?:$|[\s)])|제외|금지)/
+/** 「작성 필요」 자리표시(README의 【작성 필요】)는 값이 없는 것으로 봅니다. */
+const todo = /【\s*작성\s*필요[^】]*】?/g
+/** 괄호 속 부정이 수집·처리가 아닌 다른 관계(제공·이전·위탁·이용)를 가리키면 그 괄호만 지웁니다. */
+const qualifier = /[(（]([^()（）]*)[)）]/g
+const otherRelation = /제\s*3\s*자|제삼자|제공|이전|위탁|마케팅|광고|홍보|이용/
+const ownProcessing = /수집|처리|보관|저장/
 
 function parts(value: string): string[] {
-  return value.split(/[,;\n。]|\.\s+|\s+\/\s+/).map(s => s.trim()).filter(s => s && !placeholder.test(s.replace(/\.$/, '')) && !negative.test(s))
+  return value.replace(todo, ' ').split(/[,;\n。]|\.\s+|\s+\/\s+/)
+    .map(s => s.replace(qualifier, (whole, inner: string) =>
+      negative.test(inner) && otherRelation.test(inner) && !ownProcessing.test(inner) ? ' ' : whole).trim())
+    .filter(s => s && !placeholder.test(s.replace(/\.$/, '')) && !negative.test(s))
 }
 
 /** 흐름에 적힌 단서를 모읍니다. 근거가 없는 항목의 값을 추정하지 않습니다. */
@@ -60,7 +69,12 @@ export function deriveFacts(flows: readonly Flow[], facts: Readonly<Facts>): Der
       scan('uniqueId', field, value, /여권\s*번호|운전\s*면허(?:증)?(?:\s*번호|(?![가-힣]))|외국인\s*등록\s*번호|고유\s*식별\s*정보/g)
       scan('biometric', field, value, biometric)
       scan('sensitive', field, value, biometric)
-      scan('sensitive', field, value, /민감\s*정보|건강\s*(?:정보|상태|검진|기록)|진료\s*(?:정보|기록|내역)|(?<![가-힣])(?:건강|병력|진료)(?=$|[\s·/])|질병\s*(?:정보|이력)|유전\s*정보|범죄\s*경력/g)
+      // 법 제23조①(사상·신념, 노동조합·정당의 가입·탈퇴, 정치적 견해, 건강, 성생활)과 영 제18조(유전정보, 범죄경력자료, 생체인식정보, 인종·민족)
+      scan('sensitive', field, value, new RegExp([
+        '민감\\s*정보', '건강\\s*(?:정보|상태|검진|기록)', '진료\\s*(?:정보|기록|내역)', '(?<![가-힣])(?:건강|병력|진료)(?=$|[\\s·ㆍ/])',
+        '질병\\s*(?:정보|이력)', '사상\\s*[·ㆍ・/]?\\s*신념', '노동\\s*조합', '정당\\s*(?:의\\s*)?(?:가입|탈퇴)', '당원\\s*(?:정보|여부)', '정치적\\s*(?:견해|성향)',
+        '성\\s*생활', '성적\\s*(?:지향|취향)', '유전\\s*정보', '유전자\\s*(?:검사|정보)', '범죄\\s*경력', '(?<![가-힣])(?:인종|민족)(?=$|[\\s·ㆍ/]|\\s*정보)',
+      ].join('|'), 'g'))
       scan('cardAccount', field, value, /(?:신용|체크)?카드\s*번호|계좌\s*번호|(?<![가-힣])계좌(?=$|[\s·/])/g)
     }
 
@@ -72,7 +86,7 @@ export function deriveFacts(flows: readonly Flow[], facts: Readonly<Facts>): Der
     }
     for (const [field, value] of [['처리 시스템', flow.systems], ['수집 출처', flow.source], ['처리 항목', flow.items]] as const) {
       for (const part of parts(value)) {
-        if (!/이동형|비공개\s*(?:장소|구역|공간)/.test(part)) scan('cctv', field, part, cctv)
+        if (!/이동형|비공개/.test(part)) scan('cctv', field, part, cctv)
       }
     }
     scan('biometric', '처리 시스템', flow.systems, biometric)
@@ -86,12 +100,16 @@ export function deriveFacts(flows: readonly Flow[], facts: Readonly<Facts>): Der
     function relationship(fact: DerivedFactId, field: string, value: string) {
       for (const word of parts(value)) add(fact, field, word)
     }
-    if (!/^(?:자체|내부|직접)\s*(?:처리|운영)$/.test(flow.processors.trim())) {
-      relationship('outsourcing', '수탁자', flow.processors)
+    // 자체·내부·직접 운영(예: 내부 개발팀 직접 운영, 자체 서버 운영)은 위탁이 아닙니다. 위탁·외주·대행을 함께 적은 부분은 남깁니다.
+    for (const word of parts(flow.processors)) {
+      if (!/자체|내부|직접|사내|자사/.test(word) || /위탁|수탁|외주|대행/.test(word)) add('outsourcing', '수탁자', word)
     }
     if (!flow.provisions.length) relationship('thirdParty', '제3자 제공처', flow.thirdParties)
-    if (!flow.transfers.length && !/^국내(?:에서만|에만)?\s*(?:보관|저장|처리)?$/.test(flow.overseas.trim())) {
-      relationship('overseas', '국외 이전', flow.overseas)
+    if (!flow.transfers.length) {
+      // 국내 보관(예: 국내 AWS 서울 리전, 국내 서버만 사용)을 적은 부분은 국외 이전의 단서가 아닙니다.
+      for (const word of parts(flow.overseas)) {
+        if (!/국내/.test(word) || /국외|해외/.test(word)) add('overseas', '국외 이전', word)
+      }
     }
     for (const [index, row] of flow.provisions.entries()) {
       const field = `제3자 제공 ${index + 1}건째`
