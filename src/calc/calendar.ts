@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { inScope } from '../assess.ts'
 import type { Catalog, Check } from '../catalog.ts'
-import { evaluate } from '../condition.ts'
+import { evaluate, missingFacts } from '../condition.ts'
 import { addDays, isoTime, seoulDay, today, InputError, type Evidence, type EvidenceState, type Workspace, type WorkspaceData } from '../workspace.ts'
 
 export interface CalendarEvent {
@@ -100,7 +100,14 @@ const siblings = new Map([...pairedChecks, ...[...pairedChecks].map(([a, b]) => 
 const levelOfPair = new Set(pairedChecks.values())
 
 // 계획서·초안은 수행 기록이 아니다. '보안'·'안내' 같은 낱말 속 '안'은 제외한다.
-const planTitle = /계획|초안|시안|(?:^|[^가-힣])안(?:[^가-힣]|$)/
+// '계획'이 들어가도 결과·완료·기록·참석·이수 또는 계획 뒤의 이행·실시·수행 기록은 수행 증적이다.
+const draftTitle = /초안|시안|(?:^|[^가-힣])안(?:[^가-힣]|$)/
+const executionTitle = /결과|완료|기록|참석|이수|수료|(?:이행|실시|수행)(?!.*계획)/
+
+function isPlanTitle(title: string): boolean {
+  if (draftTitle.test(title)) return true
+  return /계획/.test(title) && !executionTitle.test(title)
+}
 
 interface Outcome {
   check: Check
@@ -143,7 +150,7 @@ export function calendar(catalog: Catalog, data: CalendarData, asOf = today(),
     const date = addDays(e.collectedOn, e.validDays)
     events.push({ kind: 'evidence', id: e.id, date, title: `증적 만료 · ${e.title}`,
       basis: `수집일 ${e.collectedOn}부터 ${e.validDays}일`, overdue: date < asOf })
-    const slot = planTitle.test(e.title) ? 'plan' : 'done'
+    const slot = isPlanTitle(e.title) ? 'plan' : 'done'
     for (const checkId of e.checks) {
       const entry = performed.get(checkId) ?? {}
       if (newer(e, entry[slot])) entry[slot] = e
@@ -183,9 +190,13 @@ export function calendar(catalog: Catalog, data: CalendarData, asOf = today(),
     if (!numeric && !level) continue
     const pending = (reason: string) => outcomes.set(check.id, { check, applies, failed: false, reason })
     // 미이행이 확인된 의무는 다음 일정을 만들지 않고 오늘 처리할 항목으로 둔다.
-    const notDone = (reason: string) => outcomes.set(check.id, { check, applies, failed: true,
+    const notDone = (reason: string, action = '이행 후 수행일과 증적을 기록하세요.') => outcomes.set(check.id, { check, applies, failed: true,
       event: { kind: 'periodic', id: check.id, date: asOf, title: `이행 확인 필요 · ${check.need}`,
-        basis: `${reason} 다음 일정을 계산하지 않습니다. 이행 후 수행일과 증적을 기록하세요.`, overdue: true } })
+        basis: `${reason} 다음 일정을 계산하지 않습니다. ${action}`, overdue: true } })
+    if (answer?.value === 'na') {
+      notDone('해당 없음으로 답했지만 제외 사유가 없습니다.', '제외 사유를 적거나 이행 후 수행일과 증적을 기록하세요.')
+      continue
+    }
     if (applies === 'unknown') {
       pending('적용 여부를 판단할 조직 상황을 입력하세요.')
       continue
@@ -200,18 +211,47 @@ export function calendar(catalog: Catalog, data: CalendarData, asOf = today(),
       const value = answer?.value
       // 0이 자동·즉시를 뜻하는 점검은 따로 정기 일정을 둘 필요가 없습니다(답변 재확인은 별도로 남습니다).
       if (value === 0 && check.zeroPasses === true) continue
+      // 평가기와 같은 우선순위. 앞선 규칙의 적용 여부를 모르면 뒤 규칙도 후보로 보고 확정된 규칙에서만 멈춘다.
+      const candidates: NonNullable<Check['rules']> = []
+      const missing = new Set<string>()
+      let determined: NonNullable<Check['rules']>[number] | undefined
+      for (const r of check.rules ?? []) {
+        const v = r.when ? evaluate(r.when, facts, catalog.conditions) : true
+        if (v === false) continue
+        candidates.push(r)
+        if (v === true) {
+          if (candidates.length === 1) determined = r
+          break
+        }
+        for (const id of missingFacts(r.when!, facts, catalog.conditions)) missing.add(id)
+      }
+      const satisfies = (r: NonNullable<Check['rules']>[number], v: number) =>
+        (r.gte === undefined || v >= r.gte) && (r.lte === undefined || ((v > 0 || (v === 0 && check.zeroPasses === true)) && v <= r.lte))
+      if (typeof value === 'number' && Number.isFinite(value) && candidates.length > 0 && candidates.every(r => !satisfies(r, value))) {
+        const unit = check.unit ?? ''
+        const limits = [...new Set(candidates.filter(r => r.lte !== undefined).map(r => `${r.lte}${unit}`))]
+        const limitText = limits.length > 1 ? `후보 기준 ${limits.join(' 또는 ')}` : limits.length === 1 ? `기준 ${limits[0]}` : '기준'
+        const basisText = candidates.map(r => r.basis).join(' / ')
+        const unknownNote = determined ? '' : missing.size
+          ? ` 적용 기준 확정을 위해 조직 상황(${[...missing].map(id => catalog.facts.get(id)?.label ?? id).join(', ')})을 확인하세요.`
+          : ' 적용 기준을 확정하려면 조직 상황을 확인하세요.'
+        const detail = value === 0
+          ? `입력 0${unit}은 미실시로 ${limitText} 이하를 충족하지 않습니다(${basisText}).`
+          : value < 0
+            ? `입력 ${value}${unit}은 유효한 주기가 아니어 ${limitText} 이하를 충족하지 않습니다(${basisText}).`
+            : limits.length > 1
+              ? `입력 ${value}${unit}이 ${limitText}을 모두 넘어 충족하지 않습니다(${basisText}).`
+              : `입력 ${value}${unit}이 ${limitText}을 넘어 충족하지 않습니다(${basisText}).`
+        notDone(detail + unknownNote)
+        continue
+      }
       if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)) {
         pending('일정 계산에는 양의 정수 주기가 필요합니다.')
         continue
       }
-      // 평가기와 같은 우선순위. 앞선 규칙이 미정이면 뒤의 권장값을 확정하지 않는다.
-      rule = check.rules?.find(r => !r.when || evaluate(r.when, facts, catalog.conditions) !== false)
-      if (!rule?.lte || (rule.when && evaluate(rule.when, facts, catalog.conditions) !== true)) {
+      rule = determined
+      if (!rule?.lte) {
         pending('적용 주기를 결정할 기준과 조직 상황을 확인하세요.')
-        continue
-      }
-      if (value !== undefined && value > rule.lte) {
-        notDone(`입력 ${value}${check.unit}이 기준 ${rule.lte}${check.unit}을 넘어 충족하지 않습니다(${rule.basis}).`)
         continue
       }
     }
