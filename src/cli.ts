@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util'
 import { assess, statusNames } from './assess.ts'
 import { loadCatalog } from './catalog.ts'
 import { documentKinds, render, type DocumentKind } from './documents.ts'
+import { calcUsage, runCalc } from './calc/cli.ts'
 import { exportEvidence } from './export.ts'
 import { importProwler, mergeFindings, scanGithub, scanRepo, scanTls, scanWeb } from './scanners.ts'
 import { loadLaw, roleNames } from './law.ts'
@@ -20,6 +21,7 @@ const usage = `openprivacy-kr — 개인정보 보호법·ISMS-P·ISO 27001 준�
   serve [--port 4820]           웹 화면 열기(127.0.0.1에만 열림)
   assess [--json] [--strict]    부족한 점과 개선 방법 보기
   next                          어디부터 답할지: 판정을 많이 여는 상황 질문, 먼저 답할 점검, 영역별 진행률
+${calcUsage}
   review [--text 글 | --file 파일] [--yes id,id] [--no id,id] [--title 제목] [--full] [-o 파일]
                                 상황을 법·시행령·고시 전체 조문과 대조(주제 ID는 law topics)
   law [검색어]                  법령 전문 검색(예: law 제34조, law 국외 이전)
@@ -44,6 +46,8 @@ async function main(): Promise<void> {
     options: {
       dir: { type: 'string', default: 'openprivacy' }, port: { type: 'string', default: '4820' }, json: { type: 'boolean' }, strict: { type: 'boolean' },
       output: { type: 'string', short: 'o' }, title: { type: 'string' }, text: { type: 'string' }, file: { type: 'string' }, yes: { type: 'string' }, no: { type: 'string' }, full: { type: 'boolean' }, checks: { type: 'string' }, owner: { type: 'string', default: '' }, days: { type: 'string', default: '365' }, help: { type: 'boolean', short: 'h' },
+      at: { type: 'string' }, possible: { type: 'boolean' }, subjects: { type: 'string' }, sensitive: { type: 'boolean' }, unique: { type: 'boolean' }, card: { type: 'boolean' },
+      external: { type: 'boolean' }, online: { type: 'boolean' }, network: { type: 'boolean' }, ics: { type: 'string' }, event: { type: 'string' },
     },
   })
   const [cmd, sub, arg] = positionals
@@ -104,6 +108,8 @@ async function main(): Promise<void> {
       console.log(`증적 파일 ${r.files}개를 복사했습니다${r.skipped ? `(파일이 없거나 내용이 바뀐 ${r.skipped}개는 목록에만 표시)` : ''}: ${resolve(values.output!)}`)
       return
     }
+    case 'calc':
+      return void process.stdout.write(runCalc(sub, values, catalog, ws))
     case 'next': {
       const { start } = assess(catalog, ws.load(), ws, today())
       console.log('먼저 답할 상황 질문 (판정이 많이 열리는 순)')

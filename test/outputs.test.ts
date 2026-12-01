@@ -204,3 +204,12 @@ test('증적 묶음: 유효한 파일만 복사하고, 목록과 ISMS-P 항목�
   assert.match(readFileSync(join(out, 'ISMS-P_항목별_증적.csv'), 'utf8'), new RegExp(`"1\\.1\\.5","정책 수립",[^\\n]*${ok.id} 정책`))
   assert.throws(() => exportEvidence(catalog, ws, out, day), /비어 있지 않은 폴더/)
 })
+
+test('calc 명령: 하위 명령마다 한국어 결과를 내고, 사고 계산은 인지 일시를 요구한다', async () => {
+  const { runCalc } = await import('../src/calc/cli.ts')
+  const { ws } = setup({ revenue: 30, subjects: 50000 })
+  for (const sub of ['fines', 'calendar', 'facts', 'suggest', 'thresholds', 'risks', 'retention', 'numeric']) assert.match(runCalc(sub, {}, catalog, ws), /^# /, sub)
+  assert.throws(() => runCalc('incident', {}, catalog, ws), /--at/)
+  assert.match(runCalc('incident', { at: '2026-12-01T15:00', subjects: '1500', external: true }, catalog, ws), /2026-12-04T15:00:00\+09:00/)
+  assert.throws(() => runCalc('nope', {}, catalog, ws), /calc 하위 명령/)
+})
