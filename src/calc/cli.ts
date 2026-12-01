@@ -7,6 +7,7 @@ import { renderCalendar, toIcs, workspaceCalendar } from './calendar.ts'
 import { deriveFacts, renderDerivedFacts } from './derive-facts.ts'
 import { calculateFines, loadFineRules, renderFines } from './fines.ts'
 import { calculateIncident, renderIncident } from './incident.ts'
+import { computeMetrics, renderMetrics } from './metrics.ts'
 import { auditNumericChecks, renderNumericAudit } from './numeric-audit.ts'
 import { calculateRetention, loadRetentionBases, renderRetention } from './retention.ts'
 import { renderRiskSuggestions, suggestRisks } from './risk.ts'
@@ -22,7 +23,8 @@ export const calcUsage = `  calc incident --at <일시> [--possible] [--subjects
   calc thresholds               수치가 어디를 넘으면 의무가 바뀌는지
   calc risks                    위험대장 등록 제안(가능성×영향)
   calc retention [--event 날짜] 보유기간 해석과 파기 예정일, 법정 보존기간 참고
-  calc numeric                  숫자로 바꿔 판정할 수 있는 점검 후보`
+  calc numeric                  숫자로 바꿔 판정할 수 있는 점검 후보
+  calc metrics                  가중 준비도, ISMS-P·법 요건별 준비도, 답변율, 잔여 공수 추정`
 
 export interface CalcOptions {
   at?: string; possible?: boolean; subjects?: string; sensitive?: boolean; unique?: boolean; card?: boolean
@@ -46,6 +48,7 @@ export function runCalc(sub: string | undefined, o: CalcOptions, catalog: Catalo
   const data = ws.load()
   switch (sub) {
     case 'fines': return renderFines(calculateFines(assess(catalog, data, ws, today()), loadFineRules()))
+    case 'metrics': return renderMetrics(computeMetrics(assess(catalog, data, ws, today()), catalog))
     case 'calendar': {
       const cal = workspaceCalendar(ws)
       if (o.ics) writeFileSync(o.ics, toIcs(cal), { flag: 'wx' })
@@ -78,6 +81,7 @@ export function calcJson(sub: string, o: CalcOptions, catalog: Catalog, ws: Work
   const a = () => assess(catalog, data, ws, today())
   switch (sub) {
     case 'fines': { const r = calculateFines(a(), loadFineRules()); return { data: r, markdown: renderFines(r) } }
+    case 'metrics': { const r = computeMetrics(a(), catalog); return { data: r, markdown: renderMetrics(r) } }
     case 'calendar': { const r = workspaceCalendar(ws); return { data: r, markdown: renderCalendar(r) } }
     case 'facts': { const r = deriveFacts(data.flows, data.profile.facts); return { data: r, markdown: renderDerivedFacts(r) } }
     case 'suggest': { const r = suggestAnswers(catalog, data, a()); return { data: r, markdown: renderSuggestions(r) } }

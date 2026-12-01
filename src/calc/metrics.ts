@@ -116,7 +116,7 @@ export function renderMetrics(metrics: Metrics): string {
   }
   if (pipa) rows.push(row(pipa.title, pipa.readiness))
   return [
-    '## 준비도', '',
+    '# 준비도', '',
     '| 지표 | 달성 / 적용 | 비율 |', '| --- | ---: | ---: |', ...rows, '',
     `예상 잔여 공수 **${remainingEffort.personDays}인일** (S ${S}건, M ${M}건, L ${L}건)`,
     `미충족 점검 1건당 S ${PERSON_DAYS.S}인일, M ${PERSON_DAYS.M}인일, L ${PERSON_DAYS.L}인일을 가정합니다.`, '',
