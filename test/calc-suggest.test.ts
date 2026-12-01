@@ -26,6 +26,7 @@ test('처리 근거·항목·목적·보유기간·파기 방법을 업무마다
   for (const [id, missing] of [['prv-inventory', '처리 근거'], ['prv-basis', '처리 근거'], ['prv-retention-policy', '파기 방법']] as const) {
     const row = rows.find(s => s.checkId === id)
     assert.equal(row?.suggested, 'partial')
+    assert.equal(row.action, 'apply', `${id}: 미응답 점검은 적용할 수 있다`)
     assert.match(row.reason, /2건 중 1건/)
     assert.deepEqual(row.sources, ['처리 흐름 F1', `처리 흐름 F2 (누락: ${missing})`])
   }
@@ -121,11 +122,13 @@ test('실패가 증적과 통과보다 우선한다. 모름과 숫자형을 제�
   const policy = rows.find(s => s.checkId === 'prv-policy')!
   assert.equal(policy.suggested, 'no')
   assert.equal(policy.disagrees, true)
+  assert.equal(policy.action, 'apply')
   assert.equal(policy.current, 'yes')
   assert.equal(policy.sources.length, 3)
   const basis = rows.find(s => s.checkId === 'prv-basis')!
   assert.equal(basis.suggested, 'partial')
   assert.equal(basis.disagrees, false)
+  assert.equal(basis.action, 'info', '사유를 적은 해당 없음 답변은 덮어쓰기 대상이 아니다')
   assert.match(renderSuggestions(rows), /기존 답변은 예/)
   assert.equal(data.answers['prv-policy']!.value, ws.load().answers['prv-policy']!.value)
 })
@@ -136,6 +139,7 @@ test('예시 쇼핑몰의 log-time 증적은 기존 예 답변의 보충 근거�
   assert.equal(log.current, 'yes')
   assert.equal(log.suggested, 'partial')
   assert.equal(log.disagrees, false)
+  assert.equal(log.action, 'info', '충족한 예 답변을 일부로 낮추는 적용 버튼을 만들지 않는다')
   const markdown = renderSuggestions([log])
   assert.match(markdown, /보충 근거/)
   assert.match(markdown, /EV-ntp/)
@@ -150,6 +154,7 @@ test('실패는 기존 예·일부 답변과 충돌하고 아니오·해당 없�
     answer.value = value
     const row = suggestions(ws, data).find(s => s.checkId === 'prv-policy')!
     assert.equal(row.disagrees, value === 'yes' || value === 'partial', String(value))
+    assert.equal(row.action, row.disagrees || value === undefined ? 'apply' : 'info', String(value))
   }
 })
 
@@ -180,4 +185,22 @@ test('빈 작업이나 이름만 있는 업무 기록은 답을 추측하지 않
   data.flows = collections.flows.parse([{ id: 'F1', name: '가상 업무' }])
   assert.deepEqual(suggestions(ws, data), [])
   assert.match(renderSuggestions([]), /제안할 답변이 없습니다/)
+})
+
+test('기존 답변을 뒷받침하거나 충족·해당 없음인 점검의 제안은 적용하지 않고 참고로만 표시한다', () => {
+  const { ws, data } = setup({}, {
+    'prv-inventory': { value: 'yes' }, 'prv-basis': { value: 'no' }, 'prv-retention-policy': { value: 'na', note: '가상 사유' },
+  })
+  data.flows = collections.flows.parse([flow])
+  const rows = suggestions(ws, data)
+  for (const id of ['prv-inventory', 'prv-basis', 'prv-retention-policy']) {
+    const row = rows.find(s => s.checkId === id)!
+    assert.equal(row.suggested, 'partial', id)
+    assert.equal(row.disagrees, false, id)
+    assert.equal(row.action, 'info', id)
+  }
+  const markdown = renderSuggestions(rows)
+  assert.match(markdown, /참고 · 기존 답변 ‘해당 없음’ 유지/)
+  assert.match(markdown, /참고 · 기존 답변 ‘아니오’ 유지/)
+  assert.doesNotMatch(markdown, /\*\*일부\*\*/)
 })
