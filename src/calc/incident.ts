@@ -3,8 +3,10 @@ import type { ObligationResult } from '../assess.ts'
 import { evaluate, type Condition, type Facts, type Tri } from '../condition.ts'
 import { InputError } from '../workspace.ts'
 
+/** HTTP 본문 문자열 상한과 같다. 이보다 긴 값은 앞뒤 공백을 빼면 맞더라도 거부한다. */
+const maxText = 40
 // 시간대가 없는 입력(예: datetime-local)은 실행 환경과 관계없이 한국 시각이다.
-const timestamp = z.string().transform((value) =>
+const timestamp = z.string().max(maxText).transform((value) =>
   value.trim().replace(/^(\d{4}-\d{2}-\d{2}) (?=\d)/, '$1T').replace(/(T\d{2}:\d{2})(?=Z|[+-]|$)/, '$1:00')
 ).pipe(z.iso.datetime({ local: true, offset: true })).transform((value) =>
   Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? value : value + '+09:00')
@@ -112,23 +114,34 @@ function fieldMessage(field: Field): string {
 }
 
 function isBlank(value: unknown): value is null | undefined | '' {
-  return value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
+  return value === undefined || value === null || (typeof value === 'string' && value.length <= maxText && value.trim() === '')
 }
 
-/** CLI·HTTP 문자열 입력을 계산 입력으로 바꾼다. 잘못된 값은 사용자에게 보이는 항목명으로 InputError를 던진다. */
-export function parseIncidentInput(raw: RawIncidentInput): IncidentInput {
+const notInputObject = `유출 대응 입력은 항목별 값을 담은 객체여야 합니다. ${missingGroup}`
+/** parseIncidentInput이 읽는 입력 항목. HTTP 본문에서 모르는 항목을 거를 때 쓴다. */
+export const rawIncidentKeys = ['at', 'subjects', 'sensitive', 'unique', 'card', 'external', 'possibleAt', 'ground', 'online', 'network', 'networkAt'] as const satisfies readonly (keyof RawIncidentInput)[]
+
+/**
+ * CLI·HTTP 입력을 계산 입력으로 바꾼다. 잘못된 값은 사용자에게 보이는 항목명으로 InputError를 던진다.
+ * HTTP JSON 본문을 그대로 넘겨도 된다: null은 모름, 숫자·불리언·객체 등 형식이 다른 값과 40자를 넘는 문자열은 한국어 오류다.
+ * 여기에 없는 항목(CLI의 --dir 등)은 읽지 않는다.
+ */
+export function parseIncidentInput(input: RawIncidentInput | unknown): IncidentInput {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) throw new InputError(notInputObject)
+  const raw = input as Record<keyof RawIncidentInput, unknown>
   const errors: string[] = []
+  const tooLong = (value: unknown): boolean => typeof value === 'string' && value.length > maxText
   const time = (field: 'at' | 'possibleAt' | 'networkAt'): string | undefined => {
     const value = raw[field]
     if (isBlank(value)) return undefined
-    if (typeof value !== 'string' || !timestamp.safeParse(value).success) { errors.push(timeMessage(field)); return undefined }
+    if (typeof value !== 'string' || tooLong(value) || !timestamp.safeParse(value).success) { errors.push(timeMessage(field)); return undefined }
     return value.trim()
   }
   const bool = (field: 'sensitive' | 'unique' | 'card' | 'external' | 'online' | 'network'): boolean | undefined => {
     const value = raw[field]
     if (isBlank(value)) return undefined
     if (typeof value === 'boolean') return value
-    const word = String(value).trim().toLowerCase()
+    const word = typeof value === 'string' && !tooLong(value) ? value.trim().toLowerCase() : ''
     if (['true', 'yes', 'y', '1', '예'].includes(word)) return true
     if (['false', 'no', 'n', '0', '아니요', '아니오'].includes(word)) return false
     errors.push(flagMessage(field))
@@ -139,7 +152,7 @@ export function parseIncidentInput(raw: RawIncidentInput): IncidentInput {
   const networkLearnedAt = time('networkAt')
   let affectedSubjects: number | undefined
   if (!isBlank(raw.subjects)) {
-    const text = String(raw.subjects).trim()
+    const text = typeof raw.subjects === 'number' ? String(raw.subjects) : typeof raw.subjects === 'string' && !tooLong(raw.subjects) ? raw.subjects.trim() : ''
     if (/^\d+$/.test(text) || /^\d{1,3}(?:,\d{3})+$/.test(text)) affectedSubjects = Number(text.replaceAll(',', ''))
     if (affectedSubjects === undefined || !Number.isSafeInteger(affectedSubjects)) { errors.push(subjectsMessage); affectedSubjects = undefined }
   }
@@ -147,7 +160,7 @@ export function parseIncidentInput(raw: RawIncidentInput): IncidentInput {
   const onlineService = bool('online'), networkIncident = bool('network')
   let possibilityGround: PossibilityGround | undefined
   if (!isBlank(raw.ground)) {
-    const text = String(raw.ground).trim()
+    const text = typeof raw.ground === 'string' && !tooLong(raw.ground) ? raw.ground.trim() : ''
     if ((possibilityGrounds as readonly string[]).includes(text)) possibilityGround = text as PossibilityGround
     else errors.push(groundMessage)
   }
@@ -186,6 +199,11 @@ const confirmedItems = [
 ]
 const posting = '연락처를 알 수 없는 등 정당한 사유가 있으면 홈페이지에 30일 이상 게시해 통지를 갈음할 수 있습니다. 홈페이지가 없으면 사업장 등의 보기 쉬운 곳에 게시하세요.'
 const possibleGrounds = '처리시스템이나 취급자의 처리용 정보기기에 불법접근이 발생해 유출 정황은 있으나 대상자를 특정하기 곤란한 경우, 또는 제3자에 의한 위법 거래 등 일부 유출이 확인되어 다른 정보주체의 정보도 유출됐을 수 있다고 인정되는 경우'
+// 시행령 제39조의2① 제2호는 일부 개인정보의 유출등이 이미 확인된 경우를 전제한다.
+// 제1호(불법접근·대상 특정 곤란)는 유출 의심 정황만 있어 확정 유출을 전제하지 않는다.
+const confirmedImplyingGrounds: ReadonlySet<PossibilityGround> = new Set(['otherSubjectsAtRisk'])
+const impliedConfirmedNoticeReason = `시행령 제39조의2① 제2호(일부 유출 확인·다른 정보주체 위험)는 일부 유출이 이미 확인된 경우를 전제합니다. ${labels.at}와 ${labels.subjects} 등 확정 유출 사실을 함께 입력해 확정 통지 대상과 기한을 확인하세요 (아래 기한은 가능성 인지 시각 기준 임시 72시간이며, 실제 유출 확인 시각이 더 이르면 그 시각부터 72시간입니다).`
+const impliedBreachReportReason = `시행령 제39조의2① 제2호(일부 유출 확인·다른 정보주체 위험)는 일부 유출이 이미 확인된 경우를 전제합니다. ${labels.at}와 ${labels.subjects}·${labels.sensitive}·${labels.unique}·${labels.external} 여부를 함께 입력해 시행령 제40조①의 신고 대상과 기한을 확인하세요 (아래 기한은 가능성 인지 시각 기준 임시 72시간이며, 실제 유출 확인 시각이 더 이르면 그 시각부터 72시간입니다).`
 
 function kst(instant: number): string {
   return new Date(instant + 9 * 3_600_000).toISOString().replace(/(?:\.000)?Z$/, '+09:00')
@@ -213,20 +231,27 @@ export function calculateIncident(input: IncidentInput): IncidentResult {
   const confirmed = data.confirmed
   const possibleGroup = data.possible
   if (!confirmed && !possibleGroup) throw new InputError(missingGroup)
+  const confirmedImplied = !confirmed && possibleGroup?.possibilityGround != null && confirmedImplyingGrounds.has(possibleGroup.possibilityGround)
   const facts: Facts = {
     affectedSubjects: confirmed?.affectedSubjects ?? undefined, sensitive: confirmed?.sensitive ?? undefined,
     uniqueId: confirmed?.uniqueId ?? undefined, externalIllegalAccess: confirmed?.externalIllegalAccess ?? undefined,
     onlineService: data.onlineService ?? undefined, networkIncident: data.networkIncident ?? undefined,
   }
-  const report = confirmed ? evaluate(reportTriggers, facts, {}) : false
+  const confirmedApplies: Tri = confirmed ? true : confirmedImplied ? 'unknown' : false
+  const report: Tri = confirmed ? evaluate(reportTriggers, facts, {}) : confirmedImplied ? 'unknown' : false
   const possible = !possibleGroup ? false : possibleGroup.possibilityGround == null ? 'unknown' : possibleGroup.possibilityGround !== 'neither'
   const network = evaluate(networkTriggers, facts, {})
   const earliest = Math.min(...[confirmed?.learnedAt, possibleGroup?.learnedAt].filter((value) => value !== undefined))
   const networkStart = data.networkLearnedAt ?? earliest
   const confirmedDeadline = confirmed ? kst(confirmed.learnedAt + 72 * 3_600_000) : null
   const possibleDeadline = possibleGroup ? kst(possibleGroup.learnedAt + 72 * 3_600_000) : null
-  const reportReasons = reportCriteria.filter((item) => evaluate(item.when, facts, {}) === report).map((item) => item.label).join(', ')
-  const reportReason = !confirmed ? '유출등이 확인된 정보주체가 입력되지 않았습니다. 유출등이 확인되면 신고 대상을 판단합니다.'
+  const confirmedDutyDeadline = confirmedDeadline ?? (confirmedImplied ? possibleDeadline : null)
+  const confirmedNoticeReason = confirmed ? '유출등이 확인된 정보주체에게 지체 없이, 확인한 때부터 72시간 이내에 서면 등으로 알리세요.'
+    : confirmedImplied ? impliedConfirmedNoticeReason
+    : '유출등이 확인된 정보주체가 입력되지 않았습니다.'
+  const reportReasons = confirmed ? reportCriteria.filter((item) => evaluate(item.when, facts, {}) === report).map((item) => item.label).join(', ') : ''
+  const reportReason = confirmedImplied ? impliedBreachReportReason
+    : !confirmed ? '유출등이 확인된 정보주체가 입력되지 않았습니다. 유출등이 확인되면 신고 대상을 판단합니다.'
     : report === true ? `확인된 유출등이 신고 요건에 해당합니다 (${reportReasons}).`
     : report === 'unknown' ? `신고 대상 판단에 필요한 항목을 확인하세요 (${reportReasons}).`
     : '입력한 확인된 유출등은 시행령 제40조① 각 호의 신고 요건에 해당하지 않습니다.'
@@ -237,7 +262,7 @@ export function calculateIncident(input: IncidentInput): IncidentResult {
     networkLearnedAtKst: kst(networkStart),
     duties: [
       duty('confirmedNotice', '유출등이 확인된 정보주체에게 통지', '개인정보 보호법 제34조① 제1~7호, 시행령 제39조①~③',
-        !!confirmed, confirmedDeadline, confirmed ? '유출등이 확인된 정보주체에게 지체 없이, 확인한 때부터 72시간 이내에 서면 등으로 알리세요.' : '유출등이 확인된 정보주체가 입력되지 않았습니다.', [
+        confirmedApplies, confirmedDutyDeadline, confirmedNoticeReason, [
           ...confirmedItems,
           '항목 또는 시점·경위가 불분명하면 유출 사실, 확인된 내용과 제3~6호를 먼저 알리고 추가 내용은 확인 즉시 알리세요 (시행령 제39조②).',
           '확산·추가 유출을 막기 위한 차단·점검·회수 등 긴급조치가 필요하거나 천재지변 등 부득이한 사유로 기한을 지키기 곤란하면 사유 해소 즉시 통지할 수 있습니다 (시행령 제39조① 제1·2호).',
@@ -254,7 +279,7 @@ export function calculateIncident(input: IncidentInput): IncidentResult {
           posting + ' (시행령 제39조의3④)',
         ]),
       duty('breachReport', '개인정보보호위원회 또는 한국인터넷진흥원에 유출등 신고', '개인정보 보호법 제34조④, 시행령 제40조① 제1~3호·②·③',
-        report, confirmedDeadline, reportReason + (confirmed?.cardAccount ? ' 카드·계좌번호 자체는 시행령 제40조①의 독립 신고 요건에 열거되어 있지 않습니다.' : ''), [
+        report, confirmedDutyDeadline, reportReason + (confirmed?.cardAccount ? ' 카드·계좌번호 자체는 시행령 제40조①의 독립 신고 요건에 열거되어 있지 않습니다.' : ''), [
           '유출등을 안 때부터 지체 없이, 72시간 이내에 법 제34조① 각 호의 사항을 서면 등으로 신고하세요.',
           '항목 또는 시점·경위가 불분명하면 유출 사실, 확인된 내용과 법 제34조① 제3~5호를 먼저 신고하고 추가 내용은 확인 즉시 신고하세요 (시행령 제40조②).',
           '천재지변 등 부득이한 사유로 기한 내 신고가 곤란하면 사유 해소 즉시 신고할 수 있습니다 (시행령 제40조① 단서).',

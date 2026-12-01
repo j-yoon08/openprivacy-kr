@@ -202,9 +202,11 @@ test('HTTP 본문처럼 형식이 다른 값도 영어 검증 메시지 없이 �
   assert.equal(nulls.confirmed?.affectedSubjects, undefined)
   assert.equal(nulls.possible, undefined)
   assert.equal(find(parseIncidentInput({ at: '2026-12-01T15:00', subjects: '1000', sensitive: '   true   ' }), 'breachReport').status, 'required')
+  assert.equal(parseIncidentInput({ at: '2026-12-01T15:00', subjects: '1,000,000,000,000' }).confirmed?.affectedSubjects, 1_000_000_000_000)
 
   const long = 'x'.repeat(41)
   assert.match(message({ at: 202612011500 }), /인지 일시\(--at\)/)
+  assert.match(message({ at: ' '.repeat(41) }), /인지 일시\(--at\)/)
   assert.match(message({ at: '2026-12-01T15:00' + ' '.repeat(30) + 'x' }), /인지 일시\(--at\)/)
   // 40자를 넘는 문자열은 앞뒤 공백을 빼면 맞는 값이어도 거부한다(HTTP 본문 상한과 같다).
   assert.match(message({ at: ' '.repeat(30) + '2026-12-01T15:00' }), /인지 일시\(--at\)/)
@@ -214,8 +216,9 @@ test('HTTP 본문처럼 형식이 다른 값도 영어 검증 메시지 없이 �
   assert.match(message({ at: '2026-12-01T15:00', networkAt: long }), /침해사고 인지 일시\(--network-at\)/)
   assert.match(message({ possibleAt: '2026-12-01T15:00', ground: 1 }), /가능성 사유\(--ground\)/)
   assert.match(message({ possibleAt: '2026-12-01T15:00', ground: long }), /가능성 사유\(--ground\)/)
+  assert.match(message({ possibleAt: '2026-12-01T15:00', ground: ' '.repeat(25) + 'otherSubjectsAtRisk' }), /가능성 사유\(--ground\)/)
   assert.match(message({ possibleAt: '2026-12-01T15:00', ground: 'other' }), /가능성 사유\(--ground\)/)
-  for (const subjects of [-1, 1.5, '1'.repeat(41), true, {}, []]) assert.match(message({ at: '2026-12-01T15:00', subjects }), /확인된 정보주체 수\(--subjects\)/)
-  for (const sensitive of [2, long, {}, []]) assert.match(message({ at: '2026-12-01T15:00', sensitive }), /민감정보\(--sensitive\)/)
+  for (const subjects of [-1, 1.5, '1'.repeat(41), ' '.repeat(41), true, {}, []]) assert.match(message({ at: '2026-12-01T15:00', subjects }), /확인된 정보주체 수\(--subjects\)/)
+  for (const sensitive of [0, 1, 2, long, ' '.repeat(41), {}, []]) assert.match(message({ at: '2026-12-01T15:00', sensitive }), /민감정보\(--sensitive\)/)
   for (const raw of [null, 'text', 3, []]) assert.match(message(raw), /--at.*--possible-at|유출 대응 입력/)
 })
