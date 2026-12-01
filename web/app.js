@@ -76,7 +76,7 @@ const evidenceStateNames = {
 
 const navGroups = [
   { id: 'overview', label: '', items: ['home'] },
-  { id: 'diag', label: '진단', items: ['facts', 'checks', 'gaps', 'ismsp'] },
+  { id: 'diag', label: '진단', items: ['facts', 'checks', 'gaps', 'ismsp', 'calc'] },
   { id: 'review', label: '검토', items: ['review', 'law'] },
   { id: 'manage', label: '관리', items: ['flows', 'risks', 'evidence'] },
   { id: 'ref', label: '문서·기준', items: ['docs', 'sources'] },
@@ -88,6 +88,7 @@ const viewMeta = {
   checks: { label: '점검', group: '진단', render: checksView },
   gaps: { label: '부족한 점·개선', group: '진단', render: gapsView },
   ismsp: { label: '인증기준', group: '진단', render: ismspView },
+  calc: { label: '계산', group: '진단', render: calcView },
   review: { label: '상황 검토', group: '검토', render: reviewView },
   law: { label: '법령 전문', group: '검토', render: lawView },
   flows: { label: '처리 흐름', group: '관리', render: flowsView },
@@ -138,6 +139,23 @@ const situation = {
 const reviewOpenTiers = new Set(['direct'])
 const reviewOpenProvisions = new Set()
 let reviewSeq = 0
+
+const calcCache = new Map()
+const calcState = {
+  tab: 'incident',
+  calendarKind: 'all',
+  retentionEvent: '',
+  incidentForm: null,
+  incidentResult: null,
+  incidentError: '',
+  incidentChecked: new Set(),
+}
+let calcFetchSeq = 0
+function invalidateCalcCache() {
+  for (const key of [...calcCache.keys()]) {
+    if (key !== 'numeric') calcCache.delete(key)
+  }
+}
 
 // DOM landmarks
 const shell = document.getElementById('shell')
@@ -344,6 +362,7 @@ function save(name, value, rerender = false, onSaved) {
       // 아직 보내지 않은 입력이 있으면 화면의 값이 서버보다 새것입니다
       if (--pending > 0) fresh.data = state.data
       state = fresh
+      invalidateCalcCache()
       if (!pending && !deferredSaves) {
         saved.className = ''
         saved.textContent = '저장됨'
@@ -364,6 +383,7 @@ function save(name, value, rerender = false, onSaved) {
       fail(e)
       try {
         state = await (await api('/api/state')).json()
+        invalidateCalcCache()
         updateChrome()
         draw()
       } catch {
@@ -4604,6 +4624,7 @@ function evidenceView() {
           }),
         })
       ).json()
+      invalidateCalcCache()
       saved.className = ''
       saved.textContent = '저장됨'
       clearAlert()
@@ -4737,6 +4758,1773 @@ function sourcesView() {
     ),
     h('h2', {}, '변경 주시'),
     ...s.watch.map((w) => h('section', { class: 'panel' }, h('h3', {}, w.title), h('p', { class: 'small muted' }, w.detail))),
+  ]
+}
+
+// =========================================================================
+// 12. 계산 (calc)
+// =========================================================================
+const calcTabs = [
+  {
+    id: 'incident',
+    label: '유출 대응 계산기',
+    summary: '유출등 인지 시각과 사실관계로 통지·신고 대상, 72·24시간 기한, 필수 고지 항목과 예외를 계산합니다.',
+    endpoint: null,
+  },
+  {
+    id: 'metrics',
+    label: '준비도 지표',
+    summary: '가중 준비도, 답변율, 예상 잔여 공수와 ISMS-P·개인정보 보호법 요건별 준비도를 계산합니다.',
+    endpoint: '/api/calc/metrics',
+  },
+  {
+    id: 'fines',
+    label: '과태료·과징금 참고',
+    summary: '부족 또는 불일치로 판정된 법적 의무 점검에 연결된 과태료 기준액과 과징금 상한을 참고용으로 보여 줍니다.',
+    endpoint: '/api/calc/fines',
+  },
+  {
+    id: 'calendar',
+    label: '일정',
+    summary: '정기 의무, 증적 만료, 답변 재확인, 법령 시행 예정일을 모아 일정표와 ICS 파일로 만듭니다.',
+    endpoint: '/api/calc/calendar',
+  },
+  {
+    id: 'thresholds',
+    label: '수치 경계',
+    summary: '다른 상황 값은 유지한 채 매출·이용자·정보주체 수 등이 얼마를 넘거나 내려가면 의무와 점검이 바뀌는지 찾습니다.',
+    endpoint: '/api/calc/thresholds',
+  },
+  {
+    id: 'suggest',
+    label: '답변 제안',
+    summary: '처리 흐름, 조직 상황, 유효 증적, 기술 점검 결과로 점검 답변 후보와 기존 답변과의 차이를 제안합니다.',
+    endpoint: '/api/calc/suggest',
+  },
+  {
+    id: 'facts',
+    label: '상황 항목 제안',
+    summary: '처리 흐름에 적힌 단서로 조직 상황 항목을 제안하고, 이미 ‘아니오’로 적은 항목과의 모순을 표시합니다.',
+    endpoint: '/api/calc/facts',
+  },
+  {
+    id: 'risks',
+    label: '위험 제안',
+    summary: '미충족·증적 부족 점검에서 가능성×영향 기반의 위험대장 등록 후보와 조치 계획을 제안합니다.',
+    endpoint: '/api/calc/risks',
+  },
+  {
+    id: 'retention',
+    label: '보유기간',
+    summary: '처리 흐름의 보유기간 문구를 해석해 기준 사건일로부터 파기 예정일을 계산합니다.',
+    endpoint: '/api/calc/retention',
+  },
+  {
+    id: 'numeric',
+    label: '숫자형 전환 후보',
+    summary: '카탈로그 관리용: 법령 원문의 수치를 바탕으로 숫자형 점검으로 분리할 수 있는 후보를 검토합니다.',
+    endpoint: '/api/calc/numeric',
+    maintainer: true,
+  },
+]
+
+const ismspAreaNames = {
+  1: '1. 관리체계 수립 및 운영',
+  2: '2. 보호대책 요구사항',
+  3: '3. 개인정보 처리 단계별 요구사항',
+}
+
+const derivedFactFallback = {
+  rrn: '주민등록번호 처리',
+  uniqueId: '고유식별정보 처리',
+  sensitive: '민감정보 처리',
+  cardAccount: '카드번호·계좌번호 저장',
+  biometric: '생체인식정보 처리',
+  children: '만 14세 미만 아동의 개인정보 처리',
+  thirdParty: '제3자 제공',
+  outsourcing: '처리업무 위탁',
+  overseas: '국외 이전',
+  indirect: '정보주체 이외에서 수집',
+  marketing: '홍보·마케팅 이용',
+  cctv: '공개된 장소의 고정형 CCTV 운영',
+}
+
+const answerValueNames = { yes: '예', partial: '일부', no: '아니오', na: '해당 없음' }
+const incidentDutyLabels = { required: '대상', notRequired: '해당 없음', verify: '확인 필요' }
+const calendarKindNames = { periodic: '정기 의무', evidence: '증적 만료', reconfirm: '답변 재확인', watch: '법령 시행·주시' }
+const thresholdOpNames = { gte: '이상', gt: '초과', lte: '이하', lt: '미만' }
+const calcNumFmt = new Intl.NumberFormat('ko-KR', { maximumSignificantDigits: 21 })
+
+function formatAnswerValue(v) {
+  if (v === undefined) return '미응답'
+  if (typeof v === 'number') return String(v)
+  return answerValueNames[v] ?? String(v)
+}
+
+function calcFactLabel(id) {
+  for (const g of state.catalog.factGroups) {
+    const found = g.facts.find((f) => f.id === id)
+    if (found) return found.label
+  }
+  return derivedFactFallback[id] ?? id
+}
+
+function nowKstLocal() {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Seoul',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(new Date())
+      .map((p) => [p.type, p.value]),
+  )
+  const hh = parts.hour === '24' ? '00' : parts.hour
+  return `${parts.year}-${parts.month}-${parts.day}T${hh}:${parts.minute}`
+}
+
+function formatKstDisplay(iso) {
+  if (!iso) return ''
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::(\d{2}))?/.exec(iso)
+  if (!m) return iso
+  return m[3] && m[3] !== '00' ? `${m[1]} ${m[2]}:${m[3]} KST` : `${m[1]} ${m[2]} KST`
+}
+
+function formatCountdown(deadlineMs, nowMs = Date.now()) {
+  const diff = deadlineMs - nowMs
+  const absSec = Math.floor(Math.abs(diff) / 1000)
+  const days = Math.floor(absSec / 86400)
+  const hours = Math.floor((absSec % 86400) / 3600)
+  const mins = Math.floor((absSec % 3600) / 60)
+  const secs = absSec % 60
+  const pad = (n) => String(n).padStart(2, '0')
+  const body =
+    days > 0
+      ? `${days}일 ${pad(hours)}시간 ${pad(mins)}분 ${pad(secs)}초`
+      : `${pad(hours)}시간 ${pad(mins)}분 ${pad(secs)}초`
+  if (diff <= 0) return { text: `기한 지남 (${body} 경과)`, cls: 'is-overdue' }
+  if (diff < 6 * 3600 * 1000) return { text: `남은 시간 ${body}`, cls: 'is-urgent' }
+  if (diff < 24 * 3600 * 1000) return { text: `남은 시간 ${body}`, cls: 'is-warn' }
+  return { text: `남은 시간 ${body}`, cls: 'is-ok' }
+}
+
+function splitIncidentSteps(duty) {
+  const checklist = []
+  const exceptions = []
+  const basisRe = /\(((?:시행령|법|정보통신망법)\s+제[^)]+)\)\.?$/
+  for (const step of duty.steps) {
+    const m = basisRe.exec(step)
+    if (m) {
+      exceptions.push({ text: step.slice(0, m.index).trim(), basis: m[1] })
+    } else if (duty.id === 'networkReport' && step.includes('이미 다른 법률에 따라')) {
+      const idx = step.indexOf('이미 다른 법률에 따라')
+      const mainPart = step.slice(0, idx).trim()
+      const exPart = step.slice(idx).trim()
+      if (mainPart) checklist.push(mainPart)
+      if (exPart) exceptions.push({ text: exPart, basis: duty.basis })
+    } else {
+      checklist.push(step)
+    }
+  }
+  return { checklist, exceptions }
+}
+
+function formatMonthsSpan(months) {
+  if (months % 12 === 0) return `${months / 12}년`
+  return `${months}개월`
+}
+
+function calcView() {
+  let mounted = true
+  let countdownTimer = null
+
+  const clearCountdown = () => {
+    if (countdownTimer !== null) {
+      clearInterval(countdownTimer)
+      countdownTimer = null
+    }
+  }
+
+  activeViewCleanup = () => {
+    mounted = false
+    clearCountdown()
+  }
+
+  const tabBtns = new Map()
+  const panelEl = h('section', {
+    id: 'calc-tabpanel',
+    class: 'calc-panel',
+    role: 'tabpanel',
+    'aria-labelledby': `calc-tab-${calcState.tab}`,
+  })
+  const panelHeadEl = h('div', { class: 'calc-head' })
+  const panelBodyEl = h('div', { class: 'calc-body' })
+  panelEl.append(panelHeadEl, panelBodyEl)
+
+  const syncTabs = () => {
+    for (const [id, btn] of tabBtns) {
+      const active = id === calcState.tab
+      btn.setAttribute('aria-selected', active ? 'true' : 'false')
+      btn.setAttribute('tabindex', active ? '0' : '-1')
+    }
+    panelEl.setAttribute('aria-labelledby', `calc-tab-${calcState.tab}`)
+  }
+
+  const renderPanelHead = (tabDef, rightAction = null) => {
+    const kids = [
+      h(
+        'div',
+        { class: 'calc-head-main' },
+        h(
+          'div',
+          { class: 'row' },
+          h('h2', {}, tabDef.label),
+          tabDef.maintainer ? tag('s-na', '카탈로그 관리용') : null,
+        ),
+        h('p', { class: 'muted small' }, tabDef.summary),
+      ),
+    ]
+    if (rightAction) kids.push(rightAction)
+    panelHeadEl.replaceChildren(...kids)
+  }
+
+  const downloadIcs = async () => {
+    try {
+      const r = await api('/api/calc/calendar.ics')
+      const blob = await r.blob()
+      const url = URL.createObjectURL(blob)
+      const a = h('a', { href: url, download: 'openprivacy-calendar.ics' })
+      document.body.append(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 5000)
+    } catch (e) {
+      fail(e)
+    }
+  }
+
+  const startCountdown = (container) => {
+    clearCountdown()
+    const nodes = [...container.querySelectorAll('[data-deadline-ms]')]
+    if (!nodes.length) return
+    const tick = () => {
+      if (!mounted) return clearCountdown()
+      const now = Date.now()
+      for (const el of nodes) {
+        const ms = Number(el.dataset.deadlineMs)
+        if (!Number.isFinite(ms)) continue
+        const info = formatCountdown(ms, now)
+        el.textContent = info.text
+        el.className = `calc-countdown ${info.cls}`
+      }
+    }
+    tick()
+    countdownTimer = setInterval(tick, 1000)
+  }
+
+  // ---- 1. 유출 대응 계산기 (incident) ----
+  const renderIncidentTab = () => {
+    clearCountdown()
+    if (!calcState.incidentForm) {
+      const onlineFact = state.data.profile.facts.onlineService
+      calcState.incidentForm = {
+        at: nowKstLocal(),
+        possible: false,
+        subjects: '',
+        sensitive: '',
+        unique: '',
+        card: '',
+        external: '',
+        online: onlineFact === true ? 'true' : onlineFact === false ? 'false' : '',
+        network: '',
+      }
+    }
+    const f = calcState.incidentForm
+    const triOptions = { '': '미확인', true: '예', false: '아니오' }
+
+    const atInput = h('input', {
+      type: 'datetime-local',
+      name: 'at',
+      required: true,
+      value: f.at,
+      oninput: (e) => {
+        f.at = e.target.value
+      },
+      onchange: (e) => {
+        f.at = e.target.value
+      },
+    })
+    const subjectsInput = h('input', {
+      type: 'text',
+      inputmode: 'numeric',
+      name: 'subjects',
+      value: f.subjects,
+      placeholder: '모르면 비워 두세요 (예: 1500)',
+      oninput: (e) => {
+        f.subjects = e.target.value
+      },
+    })
+    const triCtrl = (name, label, help) => {
+      const selEl = h(
+        'select',
+        {
+          name,
+          'aria-label': label,
+          onchange: (e) => {
+            f[name] = e.target.value
+          },
+        },
+        Object.entries(triOptions).map(([v, t]) => h('option', { value: v, selected: v === f[name] }, t)),
+      )
+      return { ctrl: selEl, node: field(label, selEl, help) }
+    }
+    const sensitiveF = triCtrl('sensitive', '민감정보 포함', '건강·사상·유전·범죄경력·생체인식정보 등')
+    const uniqueF = triCtrl('unique', '고유식별정보 포함', '주민등록·여권·운전면허·외국인등록번호')
+    const cardF = triCtrl('card', '카드·계좌번호 포함', '시행령 제40조① 독립 신고 요건 참고용')
+    const externalF = triCtrl('external', '외부 불법접근으로 유출', '처리시스템·취급자 처리용 정보기기 대상')
+    const onlineF = triCtrl(
+      'online',
+      '정보통신서비스 제공자 해당',
+      state.data.profile.facts.onlineService !== undefined ? '조직 상황의 기본값을 불러왔습니다.' : '정보통신망법 침해사고 24시간 신고 판단용',
+    )
+    const networkF = triCtrl('network', '정보통신망 침해사고 발생', '해킹·악성코드·서비스 거부 등 침해사고 여부')
+
+    const possibleConfirmedRadio = h('input', {
+      type: 'radio',
+      name: 'incident-breach',
+      value: 'confirmed',
+      checked: !f.possible,
+      onchange: () => {
+        f.possible = false
+      },
+    })
+    const possibleSuspectRadio = h('input', {
+      type: 'radio',
+      name: 'incident-breach',
+      value: 'possible',
+      checked: Boolean(f.possible),
+      onchange: () => {
+        f.possible = true
+      },
+    })
+
+    const submitBtn = h('button', { type: 'submit', class: 'primary', 'data-incident-submit': '1' }, '기한·의무 계산')
+    const resultWrap = h('div', { class: 'calc-incident-results', 'data-incident-results': '1' })
+
+    const renderIncidentResult = () => {
+      clearCountdown()
+      if (calcState.incidentError) {
+        resultWrap.replaceChildren(h('div', { class: 'notice is-bad', role: 'alert' }, calcState.incidentError))
+        return
+      }
+      const res = calcState.incidentResult
+      if (!res) {
+        resultWrap.replaceChildren(
+          h('p', { class: 'notice small muted' }, '인지 시각과 확인된 사실을 입력한 뒤 "기한·의무 계산"을 누르면 통지·신고 대상과 남은 시간을 계산합니다.'),
+        )
+        return
+      }
+
+      const dutyCards = res.duties.map((duty) => {
+        const statusCls = duty.status === 'required' ? 's-gap' : duty.status === 'verify' ? 's-verify' : 's-na'
+        const statusText = incidentDutyLabels[duty.status] ?? duty.status
+        const { checklist, exceptions } = splitIncidentSteps(duty)
+        const deadlineMs = duty.deadlineKst ? Date.parse(duty.deadlineKst) : NaN
+        const hoursLabel = duty.id === 'networkReport' ? '24시간 기한' : '72시간 기한'
+
+        let checklistNode = null
+        if (duty.deadlineKst !== null && checklist.length) {
+          const progressEl = h('span', { class: 'small muted num' }, '')
+          const updateCount = () => {
+            const done = checklist.filter((_, i) => calcState.incidentChecked.has(`${duty.id}:${i}`)).length
+            progressEl.textContent = `${done}/${checklist.length} 확인`
+          }
+          updateCount()
+          checklistNode = h(
+            'div',
+            { class: 'calc-subsec' },
+            h(
+              'div',
+              { class: 'row between' },
+              h('h4', { class: 'calc-subhead' }, duty.id.includes('Notice') ? '필수 통지 항목 체크리스트' : '신고 확인 항목 체크리스트'),
+              progressEl,
+            ),
+            h(
+              'ul',
+              { class: 'calc-checklist', role: 'list' },
+              checklist.map((item, i) => {
+                const key = `${duty.id}:${i}`
+                const checked = calcState.incidentChecked.has(key)
+                const li = h('li', { class: checked ? 'is-checked' : '' })
+                const cb = h('input', {
+                  type: 'checkbox',
+                  checked,
+                  onchange: (e) => {
+                    if (e.target.checked) calcState.incidentChecked.add(key)
+                    else calcState.incidentChecked.delete(key)
+                    li.classList.toggle('is-checked', e.target.checked)
+                    updateCount()
+                  },
+                })
+                li.append(h('label', { class: 'calc-check-item' }, cb, h('span', {}, item)))
+                return li
+              }),
+            ),
+          )
+        }
+
+        let exceptionsNode = null
+        if (duty.deadlineKst !== null && exceptions.length) {
+          exceptionsNode = h(
+            'div',
+            { class: 'calc-subsec' },
+            h('h4', { class: 'calc-subhead' }, '예외·유예 및 대체 방법 (법적 근거)'),
+            h(
+              'ul',
+              { class: 'calc-ex-list', role: 'list' },
+              exceptions.map((ex) =>
+                h(
+                  'li',
+                  { class: 'calc-ex-item' },
+                  h('span', { class: 'calc-ex-text' }, ex.text),
+                  tag('s-required', ex.basis),
+                ),
+              ),
+            ),
+          )
+        }
+
+        const inactiveRef =
+          duty.deadlineKst === null && (checklist.length || exceptions.length)
+            ? h(
+                'details',
+                { class: 'sub-disclosure small' },
+                h('summary', {}, '참고: 해당할 경우 고지 항목·예외 보기'),
+                h(
+                  'div',
+                  { class: 'stack' },
+                  checklist.length
+                    ? h('ul', { class: 'calc-plain-list' }, checklist.map((x) => h('li', {}, x)))
+                    : null,
+                  exceptions.length
+                    ? h(
+                        'ul',
+                        { class: 'calc-ex-list', role: 'list' },
+                        exceptions.map((ex) => h('li', { class: 'calc-ex-item' }, h('span', {}, ex.text), tag('s-required', ex.basis))),
+                      )
+                    : null,
+                ),
+              )
+            : null
+
+        return h(
+          'article',
+          {
+            class: `panel calc-card${duty.status === 'required' ? ' is-conflict' : duty.status === 'verify' ? ' is-warn' : ''}`,
+            'data-duty-id': duty.id,
+            'data-duty-status': duty.status,
+          },
+          h(
+            'div',
+            { class: 'calc-card-head' },
+            h(
+              'div',
+              { class: 'calc-card-title-wrap' },
+              h('div', { class: 'row' }, tag(statusCls, statusText), duty.deadlineKst ? tag('s-required', hoursLabel) : null),
+              h('h3', {}, duty.title),
+              h('div', { class: 'small muted' }, duty.basis),
+            ),
+          ),
+          h('p', { class: 'calc-card-reason' }, duty.reason),
+          duty.deadlineKst !== null
+            ? h(
+                'div',
+                { class: 'calc-deadline-box' },
+                h(
+                  'div',
+                  { class: 'calc-deadline-meta' },
+                  h('span', { class: 'small muted' }, duty.status === 'verify' ? '해당할 경우 일반 기한 (KST)' : '일반 기한 (KST)'),
+                  h('strong', { class: 'num calc-deadline-time', 'data-duty-deadline': duty.id }, formatKstDisplay(duty.deadlineKst)),
+                ),
+                h('span', {
+                  class: 'calc-countdown',
+                  'data-deadline-ms': String(deadlineMs),
+                  'data-duty-countdown': duty.id,
+                }),
+              )
+            : null,
+          checklistNode,
+          exceptionsNode,
+          inactiveRef,
+        )
+      })
+
+      resultWrap.replaceChildren(
+        h(
+          'div',
+          { class: 'notice small calc-incident-meta' },
+          h(
+            'div',
+            { class: 'row between' },
+            h('strong', {}, `유출등 인지 시각: ${formatKstDisplay(res.learnedAtKst)}`),
+            h('span', { class: 'muted' }, '기한은 한국 시각(KST) 기준 · 남은 시간은 이 기기 시각으로 오프라인 계산'),
+          ),
+        ),
+        ...dutyCards,
+      )
+      startCountdown(resultWrap)
+    }
+
+    const form = h(
+      'form',
+      { class: 'panel calc-incident-form', 'data-incident-form': '1' },
+      h(
+        'div',
+        { class: 'grid' },
+        h(
+          'div',
+          { class: 'field-group' },
+          field(
+            '유출등 또는 가능성을 안 시각 (KST)',
+            h(
+              'div',
+              { class: 'calc-at-row' },
+              atInput,
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'compact',
+                  onclick: () => {
+                    f.at = nowKstLocal()
+                    atInput.value = f.at
+                  },
+                },
+                '현재 시각',
+              ),
+            ),
+            '한국 시각(UTC+9) 기준으로 입력합니다.',
+          ),
+        ),
+        h(
+          'div',
+          { class: 'field-group' },
+          h('span', { class: 'calc-field-label' }, '유출 확인 단계'),
+          h(
+            'div',
+            { class: 'choices', role: 'radiogroup', 'aria-label': '유출 확인 단계' },
+            h('label', {}, possibleConfirmedRadio, '유출등 확인됨'),
+            h('label', {}, possibleSuspectRadio, '유출등 가능성'),
+          ),
+          h('span', { class: 'small muted calc-field-help' }, '대상자 유출이 확정됐으면 확인됨, 정황·가능성 단계면 가능성을 선택합니다.'),
+        ),
+        field('확인된 정보주체 수 (명)', subjectsInput, '1천 명 이상이면 신고 대상입니다. 모르면 비워 두세요.'),
+        sensitiveF.node,
+        uniqueF.node,
+        cardF.node,
+        externalF.node,
+        onlineF.node,
+        networkF.node,
+        h(
+          'div',
+          { class: 'wide row' },
+          submitBtn,
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'ghost',
+              onclick: () => {
+                calcState.incidentForm = null
+                calcState.incidentResult = null
+                calcState.incidentError = ''
+                calcState.incidentChecked.clear()
+                renderIncidentTab()
+              },
+            },
+            '입력 초기화',
+          ),
+        ),
+      ),
+    )
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault()
+      f.at = atInput.value.trim()
+      f.possible = possibleSuspectRadio.checked
+      f.subjects = subjectsInput.value.trim()
+      f.sensitive = sensitiveF.ctrl.value
+      f.unique = uniqueF.ctrl.value
+      f.card = cardF.ctrl.value
+      f.external = externalF.ctrl.value
+      f.online = onlineF.ctrl.value
+      f.network = networkF.ctrl.value
+
+      const payload = { at: f.at }
+      if (f.possible) payload.possible = true
+      if (f.subjects !== '') payload.subjects = f.subjects
+      for (const key of ['sensitive', 'unique', 'card', 'external', 'online', 'network']) {
+        if (f[key] === 'true') payload[key] = true
+        else if (f[key] === 'false') payload[key] = false
+      }
+
+      submitBtn.disabled = true
+      submitBtn.setAttribute('aria-busy', 'true')
+      calcState.incidentError = ''
+      try {
+        const res = await (await api('/api/calc/incident', { method: 'POST', body: JSON.stringify(payload) })).json()
+        if (!mounted) return
+        calcState.incidentResult = res.data
+        calcState.incidentChecked.clear()
+        renderIncidentResult()
+      } catch (err) {
+        if (!mounted) return
+        calcState.incidentError = err instanceof Error ? err.message : String(err)
+        renderIncidentResult()
+      } finally {
+        submitBtn.disabled = false
+        submitBtn.removeAttribute('aria-busy')
+      }
+    })
+
+    panelBodyEl.replaceChildren(form, resultWrap)
+    renderIncidentResult()
+  }
+
+  // ---- 2. 준비도 지표 (metrics) ----
+  const renderMetricsTab = (data) => {
+    const fmtShare = (s) => (s.percent === null ? '해당 없음' : `${s.percent}%`)
+    const progressEl = (s, label) => {
+      const max = Math.max(s.applicable, 1)
+      const val = s.applicable ? s.completed : 0
+      return h('progress', {
+        class: `domain-progress${s.applicable > 0 && s.completed === s.applicable ? ' is-complete' : ''}`,
+        max,
+        value: val,
+        'aria-label': `${label}: ${s.completed}/${s.applicable} (${fmtShare(s)})`,
+      })
+    }
+
+    const kpiCards = [
+      h(
+        'div',
+        { class: 'calc-kpi' },
+        h('span', { class: 'kpi-label' }, '가중 준비도'),
+        h('strong', { class: 'calc-kpi-val num' }, fmtShare(data.weightedReadiness)),
+        h('span', { class: 'small muted num' }, `${data.weightedReadiness.completed} / ${data.weightedReadiness.applicable}점`),
+      ),
+      h(
+        'div',
+        { class: 'calc-kpi' },
+        h('span', { class: 'kpi-label' }, '답변율'),
+        h('strong', { class: 'calc-kpi-val num' }, fmtShare(data.answerCoverage)),
+        h('span', { class: 'small muted num' }, `${data.answerCoverage.completed} / ${data.answerCoverage.applicable}건`),
+      ),
+      h(
+        'div',
+        { class: 'calc-kpi' },
+        h('span', { class: 'kpi-label' }, '예상 잔여 공수'),
+        h('strong', { class: 'calc-kpi-val num' }, `${data.remainingEffort.personDays}인일`),
+        h(
+          'span',
+          { class: 'small muted num' },
+          `S ${data.remainingEffort.bySize.S} · M ${data.remainingEffort.bySize.M} · L ${data.remainingEffort.bySize.L}건`,
+        ),
+      ),
+    ]
+    if (data.ismsp) {
+      kpiCards.push(
+        h(
+          'div',
+          { class: 'calc-kpi' },
+          h('span', { class: 'kpi-label' }, data.ismsp.title),
+          h('strong', { class: 'calc-kpi-val num' }, fmtShare(data.ismsp.readiness)),
+          h('span', { class: 'small muted num' }, `${data.ismsp.readiness.completed} / ${data.ismsp.readiness.applicable} 요건`),
+        ),
+      )
+    }
+    if (data.pipa) {
+      kpiCards.push(
+        h(
+          'div',
+          { class: 'calc-kpi' },
+          h('span', { class: 'kpi-label' }, data.pipa.title),
+          h('strong', { class: 'calc-kpi-val num' }, fmtShare(data.pipa.readiness)),
+          h('span', { class: 'small muted num' }, `${data.pipa.readiness.completed} / ${data.pipa.readiness.applicable} 요건`),
+        ),
+      )
+    }
+
+    const summaryRows = [
+      ['가중 준비도 (점수)', `${data.weightedReadiness.completed} / ${data.weightedReadiness.applicable}`, fmtShare(data.weightedReadiness), progressEl(data.weightedReadiness, '가중 준비도')],
+      ['답변율 (점검 수)', `${data.answerCoverage.completed} / ${data.answerCoverage.applicable}`, fmtShare(data.answerCoverage), progressEl(data.answerCoverage, '답변율')],
+    ]
+    if (data.ismsp) {
+      summaryRows.push([data.ismsp.title, `${data.ismsp.readiness.completed} / ${data.ismsp.readiness.applicable}`, fmtShare(data.ismsp.readiness), progressEl(data.ismsp.readiness, data.ismsp.title)])
+      for (const area of data.ismsp.areas) {
+        const label = ismspAreaNames[area.id] ?? `${area.id}영역`
+        summaryRows.push([`· ${label}`, `${area.readiness.completed} / ${area.readiness.applicable}`, fmtShare(area.readiness), progressEl(area.readiness, label)])
+      }
+    }
+    if (data.pipa) {
+      summaryRows.push([data.pipa.title, `${data.pipa.readiness.completed} / ${data.pipa.readiness.applicable}`, fmtShare(data.pipa.readiness), progressEl(data.pipa.readiness, data.pipa.title)])
+    }
+
+    const reqDetails = (fw) =>
+      h(
+        'details',
+        { class: 'panel' },
+        h(
+          'summary',
+          { class: 'disclosure-head' },
+          h('strong', {}, `${fw.title} 요건별 상세 (${fw.requirements.length}개 항목)`),
+        ),
+        table(
+          ['항목', '구분', '달성 / 적용', '비율'],
+          fw.requirements.map((r) => [
+            h('div', {}, h('strong', { class: 'mono' }, `${r.id} `), r.title),
+            r.group,
+            `${r.readiness.completed} / ${r.readiness.applicable}`,
+            fmtShare(r.readiness),
+          ]),
+          new Set([2, 3]),
+        ),
+      )
+
+    const blocks = [
+      h('div', { class: 'calc-kpi-grid' }, kpiCards),
+      h(
+        'section',
+        { class: 'panel panel-tight' },
+        table(['지표', '달성 / 적용', '비율', '진행'], summaryRows, new Set([1, 2])),
+      ),
+    ]
+
+    if (data.ismsp?.sections?.length) {
+      blocks.push(
+        h('h3', { class: 'calc-sec-title' }, 'ISMS-P 절별 준비도'),
+        h(
+          'section',
+          { class: 'panel panel-tight' },
+          table(
+            ['절', '달성 / 적용', '비율', '진행'],
+            data.ismsp.sections.map((sec) => {
+              const title = ismspSubgroups[sec.id] ? `${sec.id} ${ismspSubgroups[sec.id]}` : sec.id
+              return [title, `${sec.readiness.completed} / ${sec.readiness.applicable}`, fmtShare(sec.readiness), progressEl(sec.readiness, title)]
+            }),
+            new Set([1, 2]),
+          ),
+        ),
+        reqDetails(data.ismsp),
+      )
+    }
+
+    if (data.pipa?.groups?.length) {
+      blocks.push(
+        h('h3', { class: 'calc-sec-title' }, '개인정보 보호법 영역별 준비도'),
+        h(
+          'section',
+          { class: 'panel panel-tight' },
+          table(
+            ['구분', '달성 / 적용', '비율', '진행'],
+            data.pipa.groups.map((grp) => [
+              grp.id,
+              `${grp.readiness.completed} / ${grp.readiness.applicable}`,
+              fmtShare(grp.readiness),
+              progressEl(grp.readiness, grp.id),
+            ]),
+            new Set([1, 2]),
+          ),
+        ),
+        reqDetails(data.pipa),
+      )
+    }
+
+    blocks.push(
+      h(
+        'div',
+        { class: 'notice small muted' },
+        h('p', {}, '미충족 점검 1건당 S 0.5인일, M 2인일, L 5인일을 가정한 내부 계획용 추정치입니다.'),
+        h('p', {}, '가중 준비도는 심각도 하·중·상에 각각 1·2·3점을 주고 법적 의무에는 2배를 적용해 충족한 점수만 합산합니다.'),
+        h('p', {}, '요건은 적용 점검이 하나 이상이고 모두 충족되어야 달성합니다. 해당 없음은 제외하며, 미응답·상황 확인 필요는 적용 건수와 잔여 공수에 포함합니다.'),
+      ),
+    )
+    panelBodyEl.replaceChildren(...blocks)
+  }
+
+  // ---- 3. 과태료·과징금 참고 (fines) ----
+  const renderFinesTab = (data) => {
+    const disclaimer = h(
+      'div',
+      { class: 'notice is-warn calc-disclaimer', role: 'note', 'data-fines-disclaimer': '1' },
+      h('strong', {}, '참고용 정보 — 실제 부과액이나 법률 자문이 아닙니다'),
+      h('p', { class: 'small' }, '실제 부과는 위반 정도·감경·가중 사유에 따라 달라집니다. 같은 조문에 연결된 후보이므로 각 항·호의 위반 요건을 반드시 확인하세요.'),
+      h('p', { class: 'small muted' }, '과태료는 시행령 별표 2 제2호의 개별기준(감면·가중 전)이며, 최근 3년간 같은 위반행위로 받은 처분에 따라 차수가 정해집니다.'),
+    )
+
+    if (!data.gaps.length) {
+      panelBodyEl.replaceChildren(
+        disclaimer,
+        h('p', { class: 'notice is-ok' }, '부족 또는 답변·점검 불일치로 판정된 법적 의무 점검이 없습니다.'),
+      )
+      return
+    }
+
+    const withFines = data.gaps.filter((g) => g.fines.length).length
+    const withSurcharges = data.gaps.filter((g) => g.surcharges.length).length
+
+    const gapCards = data.gaps.map((gap) => {
+      const fineSchedule = (row) =>
+        row.amountsManwon.length === 1
+          ? `차수 공통 ${calcNumFmt.format(row.amountsManwon[0])}만원`
+          : `1회 ${calcNumFmt.format(row.amountsManwon[0])}만원 · 2회 ${calcNumFmt.format(row.amountsManwon[1])}만원 · 3회 이상 ${calcNumFmt.format(row.amountsManwon[2])}만원`
+      const fineBasisText = (row) =>
+        row.lawBasis
+          ? `시행령 별표 2 제2호${row.label}목 (별표 ${row.basis}, 법 본문 ${row.lawBasis})`
+          : `시행령 별표 2 제2호${row.label}목 (법 ${row.basis})`
+
+      return h(
+        'article',
+        { class: 'panel calc-card', 'data-fine-check': gap.checkId },
+        h(
+          'div',
+          { class: 'calc-card-head' },
+          h(
+            'div',
+            { class: 'calc-card-title-wrap' },
+            h(
+              'div',
+              { class: 'row' },
+              tag(`s-${gap.status}`, statusNames[gap.status] ?? gap.status),
+              h('span', { class: 'mono small muted' }, gap.checkId),
+              h('span', { class: 'small muted' }, gap.articles.join(', ')),
+            ),
+            h('h3', {}, gap.need),
+          ),
+          h('button', { type: 'button', class: 'compact', onclick: () => jumpToCheck(gap.checkId) }, '점검 보기'),
+        ),
+        gap.rangeManwon
+          ? h(
+              'div',
+              { class: 'calc-fine-range' },
+              '과태료 후보 1건 기준액 범위 (감면·가중 전): ',
+              h('strong', { class: 'num' }, `${calcNumFmt.format(gap.rangeManwon.min)}~${calcNumFmt.format(gap.rangeManwon.max)}만원`),
+            )
+          : null,
+        gap.fines.length
+          ? h(
+              'div',
+              { class: 'calc-subsec' },
+              h('h4', { class: 'calc-subhead' }, `연결된 과태료 기준 (${gap.fines.length}건)`),
+              table(
+                ['위반 행위', '차수별 기준액', '근거'],
+                gap.fines.map((row) => [row.violation, fineSchedule(row), fineBasisText(row)]),
+              ),
+            )
+          : null,
+        gap.surcharges.length
+          ? h(
+              'div',
+              { class: 'calc-subsec' },
+              h('h4', { class: 'calc-subhead' }, `과징금 요건 확인 (${gap.surcharges.length}건)`),
+              h(
+                'ul',
+                { class: 'calc-plain-list' },
+                gap.surcharges.map((s) =>
+                  h(
+                    'li',
+                    {},
+                    h('strong', {}, `법 ${s.article} ${s.item} `),
+                    s.text.replace(/^\d+(?:의\d+)?\. /, ''),
+                  ),
+                ),
+              ),
+            )
+          : null,
+        !gap.fines.length && !gap.surcharges.length
+          ? h('p', { class: 'small muted' }, '연결된 과태료·과징금 기준을 확인할 수 없습니다.')
+          : null,
+      )
+    })
+
+    const { ordinary, aggravated, aggravatedConditions } = data.surcharge
+    const surchargePanel = h(
+      'section',
+      { class: 'panel' },
+      h('h3', {}, '과징금 상한 참고 (개인정보 보호법 제64조의2)'),
+      h(
+        'div',
+        { class: 'calc-kpi-grid calc-kpi-grid-2' },
+        h(
+          'div',
+          { class: 'calc-kpi' },
+          h('span', { class: 'kpi-label' }, '일반 상한 (제1항)'),
+          h('strong', { class: 'calc-kpi-val num' }, `전체 매출액의 ${ordinary.percent}% 이하`),
+          h('span', { class: 'small muted' }, `매출액 없음·산정 곤란 시 ${ordinary.fallbackEokWon}억원 이하`),
+        ),
+        h(
+          'div',
+          { class: 'calc-kpi' },
+          h('span', { class: 'kpi-label' }, '가중 상한 (제2항)'),
+          h('strong', { class: 'calc-kpi-val num' }, `전체 매출액의 ${aggravated.percent}% 이하`),
+          h('span', { class: 'small muted' }, `매출액 없음·산정 곤란 시 ${aggravated.fallbackEokWon}억원 이하`),
+        ),
+      ),
+      h(
+        'p',
+        { class: 'small muted' },
+        '산정 시 위반과 관련 없는 매출액은 제외합니다. 정당한 사유 없이 자료 제출을 거부하거나 거짓 자료를 내면 전체 매출액을 기준으로 산정하거나 추정할 수 있습니다(제3·4항). 최저 부과액은 없으며 감경·미부과 사유는 제6·7항을 따릅니다.',
+      ),
+      h('h4', { class: 'calc-subhead' }, '제2항 가중 요건'),
+      h(
+        'ol',
+        { class: 'calc-plain-list' },
+        aggravatedConditions.map((text, idx) => h('li', {}, `제${idx + 1}호 · ${text}`)),
+      ),
+    )
+
+    panelBodyEl.replaceChildren(
+      disclaimer,
+      h(
+        'div',
+        { class: 'notice small' },
+        `해당 법적 의무 점검 ${data.gaps.length}건 중 과태료 후보 연결 ${withFines}건, 과징금 요건 연결 ${withSurcharges}건입니다.`,
+      ),
+      ...gapCards,
+      withSurcharges ? surchargePanel : h('details', { class: 'panel' }, h('summary', { class: 'disclosure-head' }, h('strong', {}, '과징금 상한 참고 보기')), surchargePanel),
+    )
+  }
+
+  // ---- 4. 일정 (calendar) ----
+  const renderCalendarTab = (data) => {
+    const icsLink = h(
+      'a',
+      {
+        href: '/api/calc/calendar.ics',
+        download: 'openprivacy-calendar.ics',
+        class: `btn-link primary${data.events.length ? '' : ' is-disabled'}`,
+        'data-ics-download': '1',
+        'aria-disabled': data.events.length ? undefined : 'true',
+        onclick: (e) => {
+          e.preventDefault()
+          if (!data.events.length) return fail(new Error('내보낼 일정이 없습니다.'))
+          downloadIcs()
+        },
+      },
+      'ICS 내려받기',
+    )
+    renderPanelHead(calcTabs.find((t) => t.id === 'calendar'), icsLink)
+
+    const counts = { all: data.events.length, periodic: 0, evidence: 0, reconfirm: 0, watch: 0 }
+    for (const ev of data.events) counts[ev.kind] = (counts[ev.kind] ?? 0) + 1
+
+    const kinds = [
+      ['all', `전체 (${counts.all})`],
+      ['periodic', `정기 의무 (${counts.periodic})`],
+      ['evidence', `증적 만료 (${counts.evidence})`],
+      ['reconfirm', `답변 재확인 (${counts.reconfirm})`],
+      ['watch', `법령 시행·주시 (${counts.watch})`],
+    ]
+
+    const listWrap = h('div', { class: 'stack' })
+    const chipBtns = new Map()
+
+    const renderList = () => {
+      for (const [k, btn] of chipBtns) btn.setAttribute('aria-pressed', calcState.calendarKind === k ? 'true' : 'false')
+      const filtered =
+        calcState.calendarKind === 'all' ? data.events : data.events.filter((ev) => ev.kind === calcState.calendarKind)
+      const statusBadge = (ev) => {
+        if (ev.overdue) return ev.kind === 'watch' ? tag('s-na', '경과') : tag('s-gap', '기한 지남')
+        if (ev.date === data.asOf) return tag('s-verify', '오늘')
+        return tag('s-met', '예정')
+      }
+      const kindBadge = (kind) =>
+        tag(kind === 'watch' ? 's-upcoming' : kind === 'evidence' ? 's-noEvidence' : 's-required', calendarKindNames[kind] ?? kind)
+
+      listWrap.replaceChildren(
+        filtered.length
+          ? h(
+              'section',
+              { class: 'panel panel-tight' },
+              table(
+                ['날짜', '구분', '상태', '일정', '근거'],
+                filtered.map((ev) => [
+                  h('span', { class: 'num check-date' }, ev.date),
+                  kindBadge(ev.kind),
+                  statusBadge(ev),
+                  ev.title,
+                  h('span', { class: 'small muted' }, ev.basis),
+                ]),
+              ),
+            )
+          : h('p', { class: 'notice' }, '표시할 일정이 없습니다.'),
+      )
+    }
+
+    const filterRow = h(
+      'div',
+      { class: 'row between calc-toolbar' },
+      h(
+        'div',
+        { class: 'chip-row', role: 'group', 'aria-label': '일정 구분 필터' },
+        kinds.map(([k, label]) => {
+          const btn = h(
+            'button',
+            {
+              type: 'button',
+              class: 'chip-btn',
+              'aria-pressed': calcState.calendarKind === k ? 'true' : 'false',
+              onclick: () => {
+                calcState.calendarKind = k
+                renderList()
+              },
+            },
+            label,
+          )
+          chipBtns.set(k, btn)
+          return btn
+        }),
+      ),
+      h('span', { class: 'small muted num' }, `기준일 ${data.asOf}`),
+    )
+
+    const unscheduledBlock = data.unscheduled.length
+      ? [
+          h('h3', { class: 'calc-sec-title' }, `일정 확인 필요 (${data.unscheduled.length}건)`),
+          h(
+            'section',
+            { class: 'panel panel-tight' },
+            table(
+              ['점검', '확인할 사항', ''],
+              data.unscheduled.map((item) => [
+                h('div', {}, h('div', {}, item.title), h('span', { class: 'mono small muted' }, item.id)),
+                h('span', { class: 'small muted' }, item.reason),
+                h('button', { type: 'button', class: 'compact', onclick: () => jumpToCheck(item.id) }, '점검 보기'),
+              ]),
+            ),
+          ),
+        ]
+      : []
+
+    panelBodyEl.replaceChildren(filterRow, listWrap, ...unscheduledBlock)
+    renderList()
+  }
+
+  // ---- 5. 수치 경계 (thresholds) ----
+  const renderThresholdsTab = (rows) => {
+    const triTag = (v) => tag(v === 'unknown' ? 's-verify' : v ? 's-met' : 's-na', v === 'unknown' ? '확인 필요' : v ? '해당' : '해당 없음')
+    const known = rows.filter((r) => r.state === 'known')
+    const missing = rows.filter((r) => r.state === 'missing')
+    const noRule = rows.filter((r) => r.state === 'noRule')
+
+    const renderPoint = (dirLabel, point, unit) => {
+      if (!point) return null
+      return h(
+        'div',
+        { class: 'calc-threshold-point' },
+        h(
+          'div',
+          { class: 'calc-threshold-head' },
+          tag('s-required', dirLabel),
+          h('strong', { class: 'num' }, `${calcNumFmt.format(point.value)}${unit ?? ''} ${thresholdOpNames[point.operator]}`),
+        ),
+        h(
+          'ul',
+          { class: 'calc-change-list', role: 'list' },
+          point.changes.map((ch) =>
+            h(
+              'li',
+              { class: 'calc-change-item' },
+              h(
+                'div',
+                { class: 'row' },
+                tag(ch.kind === 'obligation' ? 's-required' : 's-noEvidence', ch.kind === 'obligation' ? '의무' : '점검'),
+                h('span', {}, ch.title),
+              ),
+              h(
+                'div',
+                { class: 'row small muted' },
+                triTag(ch.from),
+                h('span', { 'aria-hidden': 'true' }, '→'),
+                triTag(ch.to),
+                ch.basis ? h('span', {}, ch.basis) : null,
+                ch.kind === 'check'
+                  ? h('button', { type: 'button', class: 'compact ghost', onclick: () => jumpToCheck(ch.id) }, '점검 보기')
+                  : null,
+              ),
+            ),
+          ),
+        ),
+      )
+    }
+
+    const blocks = [
+      h('p', { class: 'notice small' }, '다른 상황 입력값은 그대로 두고, 해당 수치 하나만 바꿨을 때 의무나 점검 판정이 처음 달라지는 경계를 보여 줍니다.'),
+    ]
+
+    if (known.length) {
+      blocks.push(
+        ...known.map((row) =>
+          h(
+            'article',
+            { class: 'panel calc-card', 'data-threshold-fact': row.id },
+            h(
+              'div',
+              { class: 'calc-card-head' },
+              h(
+                'div',
+                { class: 'calc-card-title-wrap' },
+                h('h3', {}, row.label),
+                h('div', { class: 'small muted num' }, `현재 값: ${calcNumFmt.format(row.current)}${row.unit ?? ''}`),
+              ),
+              h('button', { type: 'button', class: 'compact', onclick: () => jumpToFact(row.id) }, '값 수정'),
+            ),
+            !row.above && !row.below
+              ? h('p', { class: 'small muted' }, '이 값만 바꿔서는 현재 범위의 의무·점검 판정이 달라지지 않습니다.')
+              : h(
+                  'div',
+                  { class: 'calc-threshold-grid' },
+                  renderPoint('상향 경계', row.above, row.unit),
+                  renderPoint('하향 경계', row.below, row.unit),
+                ),
+          ),
+        ),
+      )
+    }
+
+    if (missing.length) {
+      blocks.push(
+        h('h3', { class: 'calc-sec-title' }, `현재 값 미입력 (${missing.length}개)`),
+        h(
+          'section',
+          { class: 'panel panel-tight' },
+          table(
+            ['항목', '안내', ''],
+            missing.map((row) => [
+              row.unit ? `${row.label} (${row.unit})` : row.label,
+              h('span', { class: 'small muted' }, '가까운 기준을 찾으려면 현재 값을 입력하세요.'),
+              h('button', { type: 'button', class: 'compact', onclick: () => jumpToFact(row.id) }, '상황 입력'),
+            ]),
+          ),
+        ),
+      )
+    }
+
+    if (noRule.length) {
+      blocks.push(
+        h(
+          'details',
+          { class: 'panel' },
+          h('summary', { class: 'disclosure-head' }, h('strong', {}, `수치 기준이 없는 항목 (${noRule.length}개)`)),
+          h(
+            'ul',
+            { class: 'calc-plain-list small muted' },
+            noRule.map((row) => h('li', {}, `${row.label} — 적용 조건에 수치 기준이 없습니다.`)),
+          ),
+        ),
+      )
+    }
+
+    panelBodyEl.replaceChildren(...blocks)
+  }
+
+  // ---- 6. 답변 제안 (suggest) ----
+  const renderSuggestTab = (suggestions) => {
+    renderPanelHead(
+      calcTabs.find((t) => t.id === 'suggest'),
+      h('button', { type: 'button', class: 'compact', onclick: () => go('checks') }, '점검 화면 보기'),
+    )
+
+    if (!suggestions.length) {
+      panelBodyEl.replaceChildren(h('p', { class: 'notice' }, '현재 자료로 제안할 점검 답변이 없습니다.'))
+      return
+    }
+
+    const sorted = [...suggestions].sort((a, b) => Number(b.disagrees) - Number(a.disagrees))
+    const disagreeCount = sorted.filter((s) => s.disagrees).length
+
+    const summary = h(
+      'div',
+      { class: `notice small${disagreeCount ? ' is-bad' : ''}` },
+      disagreeCount
+        ? `총 ${sorted.length}건의 제안 중 기존 답변과 다른 항목이 ${disagreeCount}건 있습니다. 내용을 확인한 뒤 필요한 항목만 "이 답 적용"을 누르세요.`
+        : `총 ${sorted.length}건의 제안이 있습니다. "이 답 적용"을 누르기 전에는 기존 답변을 덮어쓰지 않습니다.`,
+    )
+
+    const cards = sorted.map((s) => {
+      const alreadyApplied = s.current === s.suggested
+      const isSupplement = s.suggested === 'partial' && s.current === 'yes'
+      const sugTagCls = s.suggested === 'yes' ? 's-met' : s.suggested === 'no' ? 's-gap' : 's-partial'
+      const applyBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: alreadyApplied ? 'compact' : 'compact primary',
+          disabled: alreadyApplied,
+          'data-apply-suggest': s.checkId,
+          onclick: () => {
+            applyBtn.disabled = true
+            applyBtn.setAttribute('aria-busy', 'true')
+            const base = stripReconfirm(state.data.answers)
+            const prev = base[s.checkId] ?? { note: '', owner: '', due: '' }
+            const next = { ...prev, value: s.suggested }
+            save('answers', { ...base, [s.checkId]: next }, false, () => {
+              if (mounted && pending === 0) loadActiveTab({ force: true })
+            })
+          },
+        },
+        alreadyApplied ? '적용됨' : '이 답 적용',
+      )
+
+      return h(
+        'article',
+        {
+          class: `panel calc-card${s.disagrees ? ' is-conflict' : ''}`,
+          'data-suggest-check': s.checkId,
+          'data-suggest-disagrees': s.disagrees ? 'true' : 'false',
+        },
+        h(
+          'div',
+          { class: 'calc-card-head' },
+          h(
+            'div',
+            { class: 'calc-card-title-wrap' },
+            h(
+              'div',
+              { class: 'row' },
+              tag(sugTagCls, `제안: ${formatAnswerValue(s.suggested)}`),
+              s.disagrees ? tag('s-conflict', '기존 답변과 다름') : null,
+              isSupplement ? tag('s-noEvidence', '기존 ‘예’의 보충 근거') : null,
+              alreadyApplied ? tag('s-met', '적용됨') : null,
+              h('span', { class: 'mono small muted' }, s.checkId),
+            ),
+            h('h3', {}, s.need),
+          ),
+          h(
+            'div',
+            { class: 'row calc-card-actions' },
+            applyBtn,
+            h('button', { type: 'button', class: 'compact', onclick: () => jumpToCheck(s.checkId) }, '점검 보기'),
+          ),
+        ),
+        h(
+          'div',
+          { class: 'calc-compare-line small' },
+          h('span', { class: 'muted' }, '현재 답변: '),
+          h('strong', {}, formatAnswerValue(s.current)),
+          h('span', { class: 'muted' }, ' → 제안: '),
+          h('strong', {}, formatAnswerValue(s.suggested)),
+        ),
+        h('p', { class: 'calc-card-reason' }, s.reason),
+        h(
+          'div',
+          { class: 'calc-sources small muted' },
+          h('strong', {}, '출처: '),
+          s.sources.join(' · '),
+        ),
+      )
+    })
+
+    panelBodyEl.replaceChildren(summary, ...cards)
+  }
+
+  // ---- 7. 상황 항목 제안 (facts) ----
+  const renderFactsTab = (items) => {
+    renderPanelHead(
+      calcTabs.find((t) => t.id === 'facts'),
+      h('button', { type: 'button', class: 'compact', onclick: () => go('facts') }, '상황 입력 화면 보기'),
+    )
+
+    if (!items.length) {
+      panelBodyEl.replaceChildren(h('p', { class: 'notice' }, '입력한 처리 흐름에서 제안할 상황 항목 단서를 찾지 못했습니다.'))
+      return
+    }
+
+    const order = { contradiction: 0, suggested: 1, confirmed: 2 }
+    const sorted = [...items].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9))
+    const contradictionCount = sorted.filter((x) => x.status === 'contradiction').length
+    const suggestedCount = sorted.filter((x) => x.status === 'suggested').length
+
+    const summary = h(
+      'div',
+      { class: `notice small${contradictionCount ? ' is-bad' : ''}` },
+      contradictionCount
+        ? `모순 후보 ${contradictionCount}건, 새 입력 제안 ${suggestedCount}건이 있습니다. 각 단서가 실제 처리 상황에 맞는지 확인한 뒤 반영하세요.`
+        : `단서 ${sorted.length}건(새 입력 제안 ${suggestedCount}건)을 찾았습니다. 실제 처리 상황에 맞는지 확인하세요.`,
+    )
+
+    const statusMeta = {
+      contradiction: { cls: 's-conflict', text: '모순 후보 · 현재 아니오' },
+      suggested: { cls: 's-verify', text: '입력 제안 · 현재 미입력' },
+      confirmed: { cls: 's-met', text: '반영됨 · 현재 예' },
+    }
+
+    const cards = sorted.map((item) => {
+      const meta = statusMeta[item.status] ?? { cls: 's-na', text: item.status }
+      const confirmed = item.status === 'confirmed'
+      const applyBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: confirmed ? 'compact' : 'compact primary',
+          disabled: confirmed,
+          'data-apply-fact': item.fact,
+          onclick: () => {
+            applyBtn.disabled = true
+            applyBtn.setAttribute('aria-busy', 'true')
+            const nextProfile = draft('profile')
+            nextProfile.facts[item.fact] = true
+            save('profile', nextProfile, false, () => {
+              if (mounted && pending === 0) loadActiveTab({ force: true })
+            })
+          },
+        },
+        confirmed ? '반영됨' : '상황 입력에 반영',
+      )
+
+      return h(
+        'article',
+        {
+          class: `panel calc-card${item.status === 'contradiction' ? ' is-conflict' : item.status === 'suggested' ? ' is-warn' : ''}`,
+          'data-derived-fact': item.fact,
+          'data-derived-status': item.status,
+        },
+        h(
+          'div',
+          { class: 'calc-card-head' },
+          h(
+            'div',
+            { class: 'calc-card-title-wrap' },
+            h('div', { class: 'row' }, tag(meta.cls, meta.text), h('span', { class: 'mono small muted' }, item.fact)),
+            h('h3', {}, calcFactLabel(item.fact)),
+          ),
+          h(
+            'div',
+            { class: 'row calc-card-actions' },
+            applyBtn,
+            h('button', { type: 'button', class: 'compact', onclick: () => jumpToFact(item.fact) }, '상황 입력 보기'),
+          ),
+        ),
+        item.status === 'contradiction'
+          ? h(
+              'p',
+              { class: 'small calc-conflict-note' },
+              '처리 흐름에서 관련 단서가 발견되었으나 상황 입력에는 ‘아니오’로 기록되어 있습니다. 실제로 처리한다면 반영하고, 오탐이라면 처리 흐름을 확인하세요.',
+            )
+          : null,
+        h(
+          'ul',
+          { class: 'calc-plain-list small' },
+          item.evidence.map((ev) =>
+            h(
+              'li',
+              {},
+              h('strong', {}, ev.flowName),
+              ' ',
+              h('span', { class: 'mono muted' }, `(${ev.flowId})`),
+              ` · ${ev.field} · “${ev.word}”`,
+            ),
+          ),
+        ),
+      )
+    })
+
+    panelBodyEl.replaceChildren(summary, ...cards)
+  }
+
+  // ---- 8. 위험 제안 (risks) ----
+  const renderRisksTab = (suggestions) => {
+    renderPanelHead(
+      calcTabs.find((t) => t.id === 'risks'),
+      h('button', { type: 'button', class: 'compact', onclick: () => go('risks') }, '위험대장 보기'),
+    )
+
+    if (!suggestions.length) {
+      panelBodyEl.replaceChildren(h('p', { class: 'notice is-ok' }, '새로 등록할 위험 제안이 없습니다.'))
+      return
+    }
+
+    const scoreTag = (n) => h('span', { class: `risk-score ${n >= 15 ? 'risk-hi' : n >= 9 ? 'risk-mid' : 'risk-lo'}` }, n)
+
+    const guide = h(
+      'details',
+      { class: 'panel' },
+      h('summary', { class: 'disclosure-head' }, h('strong', {}, `위험 점수 산정 기준 (제안 ${suggestions.length}건)`)),
+      h(
+        'ul',
+        { class: 'calc-plain-list small muted' },
+        h('li', {}, '점수는 조직 내부의 우선순위 추정치이며, 확인된 값만 가산하므로 미입력 항목에 따라 달라질 수 있습니다.'),
+        h('li', {}, '가능성: 증적 부족 1점, 부분 충족 2점, 부족·답변 불일치 3점에서 시작 + 기술 점검 실패(+1) + 인터넷 공개 서버 운영(+1).'),
+        h('li', {}, '영향: 1점에서 시작 + 정보주체 1만 명 이상(+1)·10만 명 이상(총 +2) + 민감·고유식별정보 처리(+1) + 연결 제재 조문(+1).'),
+      ),
+    )
+
+    const cards = suggestions.map((r) => {
+      const score = r.likelihood * r.impact
+      const addBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'compact primary',
+          'data-add-risk': r.check,
+          onclick: () => {
+            const existingChecks = new Set(state.data.risks.map((x) => x.check))
+            if (existingChecks.has(r.check)) return loadActiveTab({ force: true })
+            addBtn.disabled = true
+            addBtn.setAttribute('aria-busy', 'true')
+            const existingIds = new Set(state.data.risks.map((x) => x.id))
+            let id = r.id
+            for (let suffix = 2; existingIds.has(id); suffix++) id = `${r.id}-${suffix}`
+            const entry = {
+              id,
+              asset: r.asset,
+              threat: r.threat,
+              likelihood: r.likelihood,
+              impact: r.impact,
+              treatment: r.treatment,
+              plan: r.plan,
+              owner: r.owner ?? '',
+              due: r.due ?? '',
+              check: r.check,
+            }
+            save('risks', [...state.data.risks, entry], false, () => {
+              if (mounted && pending === 0) loadActiveTab({ force: true })
+            })
+          },
+        },
+        '위험대장에 추가',
+      )
+
+      const planSteps = (r.plan || '')
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean)
+
+      return h(
+        'article',
+        { class: 'panel calc-card', 'data-risk-check': r.check },
+        h(
+          'div',
+          { class: 'calc-card-head' },
+          h(
+            'div',
+            { class: 'calc-card-title-wrap' },
+            h(
+              'div',
+              { class: 'row' },
+              scoreTag(score),
+              h('span', { class: 'small muted num' }, `가능성 ${r.likelihood} × 영향 ${r.impact} · 처리: 감소`),
+              h('span', { class: 'mono small muted' }, r.check),
+            ),
+            h('h3', {}, r.asset),
+          ),
+          h(
+            'div',
+            { class: 'row calc-card-actions' },
+            addBtn,
+            h('button', { type: 'button', class: 'compact', onclick: () => jumpToCheck(r.check) }, '점검 보기'),
+          ),
+        ),
+        h('p', { class: 'calc-card-reason' }, r.threat),
+        planSteps.length
+          ? h(
+              'div',
+              { class: 'calc-subsec' },
+              h('h4', { class: 'calc-subhead' }, '권장 조치 계획'),
+              h('ul', { class: 'calc-plain-list small' }, planSteps.map((st) => h('li', {}, st))),
+            )
+          : null,
+      )
+    })
+
+    panelBodyEl.replaceChildren(guide, ...cards)
+  }
+
+  // ---- 9. 보유기간 (retention) ----
+  const renderRetentionTab = (results) => {
+    renderPanelHead(
+      calcTabs.find((t) => t.id === 'retention'),
+      h('button', { type: 'button', class: 'compact', onclick: () => go('flows') }, '처리 흐름 편집'),
+    )
+
+    const dateInput = h('input', {
+      type: 'date',
+      name: 'retentionEvent',
+      'aria-label': '기준 사건 날짜',
+      value: calcState.retentionEvent,
+      onchange: (e) => {
+        calcState.retentionEvent = e.target.value
+        loadActiveTab({ force: true })
+      },
+    })
+
+    const barEl = h(
+      'section',
+      { class: 'panel calc-retention-bar' },
+      field('기준 사건 날짜 (회원 탈퇴·계약 종료·수집일 등)', dateInput, '날짜를 입력하면 처리 흐름별 파기 예정일을 계산합니다.'),
+      h(
+        'div',
+        { class: 'row' },
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'compact',
+            onclick: () => {
+              calcState.retentionEvent = state.today
+              dateInput.value = state.today
+              loadActiveTab({ force: true })
+            },
+          },
+          `오늘 (${state.today}) 적용`,
+        ),
+        calcState.retentionEvent
+          ? h(
+              'button',
+              {
+                type: 'button',
+                class: 'compact ghost',
+                onclick: () => {
+                  calcState.retentionEvent = ''
+                  dateInput.value = ''
+                  loadActiveTab({ force: true })
+                },
+              },
+              '날짜 지우기',
+            )
+          : null,
+      ),
+    )
+
+    const legalNote = h(
+      'p',
+      { class: 'notice small muted' },
+      '예정일은 처리 흐름에 입력한 보유기간으로 계산합니다. 개인정보 보호법 제21조제1항은 불필요해진 개인정보를 지체 없이 파기하도록 하며, 다른 법령에 따라 보존할 때에는 같은 조 제3항에 따라 분리하여 저장·관리해야 합니다.',
+    )
+
+    const describePeriod = (period) => {
+      if (period.kind === 'until') return `${period.event} 시까지`
+      if (period.kind === 'duration') return `${period.event ? `${period.event} 후 ` : ''}${formatMonthsSpan(period.months)}`
+      return tag('s-verify', '자동 해석 불가')
+    }
+
+    const describeEvent = (period) => {
+      if (period.kind === 'unknown') return '확인 필요'
+      return period.event ?? '입력한 기준일 (사건명 미기재)'
+    }
+
+    const describeSchedule = (sched) => {
+      if (sched.kind === 'dated') {
+        const overdue = sched.date < state.today
+        return tag(overdue ? 's-gap' : 's-met', overdue ? `${sched.date} (예정일 지남)` : sched.date)
+      }
+      return h('span', { class: 'small muted' }, sched.reason)
+    }
+
+    const content = results.length
+      ? h(
+          'section',
+          { class: 'panel panel-tight' },
+          table(
+            ['처리 흐름', '입력 보유기간', '해석', '기준 사건', '파기 예정일'],
+            results.map(({ flow, period, schedule }) => [
+              h('div', {}, h('strong', {}, flow.name), ' ', h('span', { class: 'mono small muted' }, flow.id)),
+              flow.retention || h('span', { class: 'muted' }, '미입력'),
+              describePeriod(period),
+              describeEvent(period),
+              describeSchedule(schedule),
+            ]),
+          ),
+        )
+      : h('p', { class: 'notice' }, '등록된 처리 흐름이 없습니다.')
+
+    panelBodyEl.replaceChildren(barEl, legalNote, content)
+  }
+
+  // ---- 10. 숫자형 전환 후보 (numeric) ----
+  const renderNumericTab = (data) => {
+    const notice = h(
+      'div',
+      { class: 'notice small' },
+      '카탈로그 관리자·유지보수용 검토 결과입니다. 기존 예/아니오 점검 중 법령 원문에 수치가 명시되어 숫자형 점검으로 분리할 수 있는 후보를 모았습니다. 적용 조건과 예외는 원문 인용과 함께 확인하세요.',
+    )
+
+    const proposalsBlock = [
+      h('h3', { class: 'calc-sec-title' }, `수치형 전환 후보 (${data.proposals.length}건)`),
+      data.proposals.length
+        ? h(
+            'section',
+            { class: 'panel panel-tight' },
+            table(
+              ['점검', '단위', '제안 기준', '법적 근거와 원문', ''],
+              data.proposals.map((row) => [
+                h('div', {}, h('div', {}, row.need), h('span', { class: 'mono small muted' }, row.checkId)),
+                row.unit,
+                h('span', { class: 'num' }, `${calcNumFmt.format(row.value)} ${row.rule === 'gte' ? '이상' : '이하'}`),
+                h(
+                  'div',
+                  { class: 'small' },
+                  h('strong', {}, `${row.article}${row.clause} `),
+                  h('span', { class: 'muted' }, row.quote),
+                ),
+                h('button', { type: 'button', class: 'compact', onclick: () => jumpToCheck(row.checkId) }, '점검 보기'),
+              ]),
+            ),
+          )
+        : h('p', { class: 'notice' }, '전환 후보가 없습니다.'),
+    ]
+
+    const unverifiedBlock = data.unverified.length
+      ? [
+          h('h3', { class: 'calc-sec-title' }, `법정 수치 근거 미확인 (${data.unverified.length}건)`),
+          h('p', { class: 'small muted' }, '점검 문구나 연결 요건에 수치가 있으나 해당 의무의 법령 원문에서 직접 확인되지 않은 항목입니다.'),
+          h(
+            'section',
+            { class: 'panel panel-tight' },
+            table(
+              ['점검', '확인할 문구', ''],
+              data.unverified.map((row) => [
+                h('div', {}, h('div', {}, row.need), h('span', { class: 'mono small muted' }, row.checkId)),
+                tag('s-verify', row.phrase),
+                h('button', { type: 'button', class: 'compact', onclick: () => jumpToCheck(row.checkId) }, '점검 보기'),
+              ]),
+            ),
+          ),
+        ]
+      : []
+
+    panelBodyEl.replaceChildren(notice, ...proposalsBlock, ...unverifiedBlock)
+  }
+
+  const renderDataForTab = (tabId, data) => {
+    switch (tabId) {
+      case 'metrics':
+        return renderMetricsTab(data)
+      case 'fines':
+        return renderFinesTab(data)
+      case 'calendar':
+        return renderCalendarTab(data)
+      case 'thresholds':
+        return renderThresholdsTab(data)
+      case 'suggest':
+        return renderSuggestTab(data)
+      case 'facts':
+        return renderFactsTab(data)
+      case 'risks':
+        return renderRisksTab(data)
+      case 'retention':
+        return renderRetentionTab(data)
+      case 'numeric':
+        return renderNumericTab(data)
+    }
+  }
+
+  const loadActiveTab = async ({ force = false } = {}) => {
+    const tabId = calcState.tab
+    const tabDef = calcTabs.find((t) => t.id === tabId) ?? calcTabs[0]
+    syncTabs()
+    clearCountdown()
+    renderPanelHead(tabDef)
+
+    if (tabId === 'incident') {
+      renderIncidentTab()
+      return
+    }
+
+    const cacheKey = tabId === 'retention' ? `retention:${calcState.retentionEvent}` : tabId
+    if (!force && calcCache.has(cacheKey)) {
+      renderDataForTab(tabId, calcCache.get(cacheKey).data)
+      return
+    }
+
+    const seq = ++calcFetchSeq
+    panelBodyEl.replaceChildren(h('p', { class: 'notice muted small', role: 'status' }, `${tabDef.label} 계산하는 중…`))
+
+    const query = tabId === 'retention' && calcState.retentionEvent ? `?event=${encodeURIComponent(calcState.retentionEvent)}` : ''
+    try {
+      const res = await (await api(`${tabDef.endpoint}${query}`)).json()
+      if (!mounted || seq !== calcFetchSeq || calcState.tab !== tabId) return
+      calcCache.set(cacheKey, res)
+      renderDataForTab(tabId, res.data)
+    } catch (e) {
+      if (!mounted || seq !== calcFetchSeq || calcState.tab !== tabId) return
+      const msg = e instanceof Error ? e.message : String(e)
+      panelBodyEl.replaceChildren(
+        h(
+          'div',
+          { class: 'notice is-bad', role: 'alert' },
+          h('p', {}, msg),
+          h('button', { type: 'button', class: 'compact', onclick: () => loadActiveTab({ force: true }) }, '다시 시도'),
+        ),
+      )
+    }
+  }
+
+  const activateTab = (tabId, { focus = false } = {}) => {
+    calcState.tab = tabId
+    if (focus) tabBtns.get(tabId)?.focus()
+    loadActiveTab()
+  }
+
+  const tablist = h(
+    'div',
+    {
+      class: 'calc-tabs',
+      role: 'tablist',
+      'aria-label': '계산 도구 선택',
+      onkeydown: (e) => {
+        const idx = calcTabs.findIndex((t) => t.id === calcState.tab)
+        let next = -1
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (idx + 1) % calcTabs.length
+        else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (idx - 1 + calcTabs.length) % calcTabs.length
+        else if (e.key === 'Home') next = 0
+        else if (e.key === 'End') next = calcTabs.length - 1
+        if (next >= 0) {
+          e.preventDefault()
+          activateTab(calcTabs[next].id, { focus: true })
+        }
+      },
+    },
+    calcTabs.map((t) => {
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          role: 'tab',
+          id: `calc-tab-${t.id}`,
+          class: `calc-tab${t.maintainer ? ' is-maintainer' : ''}`,
+          'aria-selected': t.id === calcState.tab ? 'true' : 'false',
+          'aria-controls': 'calc-tabpanel',
+          tabindex: t.id === calcState.tab ? '0' : '-1',
+          'data-calc-tab': t.id,
+          onclick: () => activateTab(t.id),
+        },
+        t.label,
+      )
+      tabBtns.set(t.id, btn)
+      return btn
+    }),
+  )
+
+  loadActiveTab()
+
+  return [
+    h(
+      'div',
+      { class: 'page-head' },
+      h(
+        'div',
+        { class: 'page-head-main' },
+        h('h1', {}, '계산'),
+        h('p', { class: 'muted' }, '사고 대응 기한, 준비도 지표, 과태료 참고, 준수 일정, 수치 경계와 제안 항목을 필요한 탭을 열 때 계산합니다.'),
+      ),
+    ),
+    tablist,
+    panelEl,
   ]
 }
 

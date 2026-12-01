@@ -67,7 +67,7 @@ requirements:
     text: "조직의 대내외 환경분석을 통해 유형별 위협정보를 수집하고 조직에 적합한 위험 평가 방법을 선정하여 관리체계 전 영역에 대하여 연 1회 이상 위험을 평가하며, 수용할 수 있는 위험은 경영진의 승인을 받아 관리하여야 한다."
     points:
       - { text: "대내외 환경분석으로 유형별 위협정보 수집", checks: [gov-threat] }
-      - { text: "조직에 적합한 위험 평가 방법을 선정해 관리체계 전 영역을 연 1회 이상 평가", checks: [gov-risk-method] }
+      - { text: "조직에 적합한 위험 평가 방법을 선정해 관리체계 전 영역을 연 1회 이상 평가", checks: [gov-risk-method, gov-risk-cycle] }
       - { text: "수용할 수 있는 위험은 경영진 승인을 받아 관리", checks: [gov-risk-accept] }
   - id: "1.2.4"
     title: "보호대책 선정"
@@ -108,10 +108,10 @@ requirements:
   - id: "1.4.2"
     title: "관리체계 점검"
     group: "관리체계 수립 및 운영"
-    text: "관리체계가 내부 정책 및 법적 요구사항에 따라 효과적으로운영되고 있는지 독립성과 전문성이 확보된 인력을 구성하여 연 1회 이상 점검하고, 발견된 문제점을 경영진에게 보고하여야 한다."
+    text: "관리체계가 내부 정책 및 법적 요구사항에 따라 효과적으로 운영되고 있는지 독립성과 전문성이 확보된 인력을 구성하여 연 1회 이상 점검하고, 발견된 문제점을 경영진에게 보고하여야 한다."
     points:
       - { text: "독립성과 전문성이 확보된 점검 인력 구성", checks: [gov-auditor] }
-      - { text: "내부 정책·법적 요구사항에 따른 운영 여부를 연 1회 이상 점검", checks: [gov-audit, gov-internal-plan-review] }
+      - { text: "내부 정책·법적 요구사항에 따른 운영 여부를 연 1회 이상 점검", checks: [gov-audit, gov-internal-plan-review, gov-audit-cycle] }
       - { text: "발견된 문제점을 경영진에게 보고", checks: [gov-audit] }
   - id: "1.4.3"
     title: "관리체계 개선"
@@ -530,7 +530,7 @@ requirements:
     group: "보호대책 요구사항"
     text: "바이러스ㆍ웜ㆍ트로이목마ㆍ랜섬웨어 등의 악성코드로부터 개인정보 및 중요정보, 정보시스템 및 업무용 단말기 등을 보호하기 위하여 악성코드 예방ㆍ탐지ㆍ대응 등의 보호대책을 수립ㆍ이행하여야 한다."
     points:
-      - { text: "악성코드 예방·탐지 보호대책 수립·이행", checks: [ops-malware] }
+      - { text: "악성코드 예방·탐지 보호대책 수립·이행", checks: [ops-malware, ops-malware-update-days] }
       - { text: "악성코드 감염 시 대응 보호대책 수립·이행", checks: [ops-malware-response] }
   - id: "2.11.1"
     title: "사고 예방 및 대응체계 구축"
@@ -544,7 +544,7 @@ requirements:
     group: "보호대책 요구사항"
     text: "정보시스템의 취약점이 노출되어 있는지를 확인하기 위하여 정기적으로 취약점 점검을 수행하고 발견된 취약점에 대해서는 신속하게 조치하여야 한다. 또한 최신 보안취약점의 발생 여부를 지속적으로 파악하고 정보시스템에 미치는 영향을 분석하여 조치하여야 한다."
     points:
-      - { text: "정기적 취약점 점검 수행", checks: [inc-vuln, inc-public-pentest, pub-vuln] }
+      - { text: "정기적 취약점 점검 수행", checks: [inc-vuln, inc-public-pentest, pub-vuln, pub-pentest-cycle] }
       - { text: "발견된 취약점 신속 조치", checks: [inc-vuln-fix] }
       - { text: "최신 보안취약점 발생 여부 파악과 영향 분석·조치", checks: [inc-vuln-intel] }
   - id: "2.11.3"
@@ -559,14 +559,14 @@ requirements:
     group: "보호대책 요구사항"
     text: "침해사고 및 개인정보 유출사고 대응 절차를 임직원과 이 해관계자가 숙지하도록 시나리오에 따른 모의훈련을 연 1회 이상 실시하고 훈련결과를 반영하여 대응체계를 개선하여야 한다."
     points:
-      - { text: "임직원·이해관계자 대상 시나리오 모의훈련 연 1회 이상 실시", checks: [inc-drill] }
+      - { text: "임직원·이해관계자 대상 시나리오 모의훈련 연 1회 이상 실시", checks: [inc-drill, inc-drill-cycle] }
       - { text: "훈련결과를 반영해 대응체계 개선", checks: [inc-drill-improve] }
   - id: "2.11.5"
     title: "사고 대응 및 복구"
     group: "보호대책 요구사항"
     text: "침해사고 및 개인정보 유출 징후나 발생을 인지한 때에는 법적 통지 및 신고 의무를 준수하여야 하며, 절차에 따라 신속하게 대응 및 복구하고 사고분석 후 재발방지 대책을 수립하여 대응체계에 반영하여야 한다."
     points:
-      - { text: "사고 징후·발생 인지 시 법적 통지·신고 의무 준수", checks: [inc-notify, inc-possible, inc-notify-hours, inc-report-hours] }
+      - { text: "사고 징후·발생 인지 시 법적 통지·신고 의무 준수", checks: [inc-notify, inc-possible, inc-notify-hours, inc-report-hours, inc-possible-hours] }
       - { text: "절차에 따라 신속하게 대응·복구", checks: [inc-respond] }
       - { text: "사고분석 후 재발방지 대책 수립과 대응체계 반영", checks: [inc-postmortem] }
   - id: "2.12.1"
