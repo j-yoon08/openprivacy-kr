@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -189,6 +189,10 @@ test('로컬 서버: 토큰·Host·Origin이 틀리면 거부하고, 맞으면 �
   const inc = await call('/api/calc/incident', ok, 'POST', JSON.stringify({ at: '2026-12-01T15:00', subjects: '1500', external: true }))
   assert.equal(inc.status, 200)
   assert.equal((await call('/api/calc/incident', ok, 'POST', JSON.stringify({ at: 'not a date' }))).status, 400)
+  const bad = await call('/api/calc/incident', ok, 'POST', JSON.stringify({ at: null, subjects: 'x'.repeat(50) }))
+  assert.equal(bad.status, 400)
+  assert.match(bad.text, /[가-힣]/)
+  assert.doesNotMatch(bad.text, /Invalid input|Expected|received/)
   assert.match((await call('/api/calc/calendar.ics', ok)).text, /^BEGIN:VCALENDAR\r\n/)
   assert.ok(!(await call('/')).text.includes(token))
   server.close()
@@ -231,4 +235,21 @@ test('calc retention: 법정 보존 근거는 후보만 안내하고 --basis로 
   assert.doesNotMatch(chosen, /비교할 법정 보존 근거 후보/)
   assert.throws(() => runCalc('retention', { basis: 'f1=nope' }, catalog, ws), /근거 ID를 확인하세요/)
   assert.throws(() => runCalc('retention', { basis: 'x=ecommerce-payment' }, catalog, ws), /처리 흐름 ID/)
+})
+
+test('검증 2차: 음수 거절, --basis 중복·형식 오류, URL의 + 공백, ICS 덮어쓰기 거절과 권한, API 입력 오류는 한국어', async () => {
+  const { runCalc } = await import('../src/calc/cli.ts')
+  const { assess } = await import('../src/assess.ts')
+  const { ws } = setup()
+  ws.save('flows', [{ id: 'f1', name: '주문 결제', retention: '1개월' }])
+  const data = ws.load()
+  data.answers['inc-notify-hours'] = { value: -1, note: '', owner: '', due: '' }
+  assert.notEqual(assess(catalog, data, ws, day).checks.find((c) => c.check.id === 'inc-notify-hours')!.status, 'met', '음수는 충족이 아님')
+  assert.throws(() => runCalc('retention', { basis: 'f1=ecommerce-payment,f1=tax-books' }, catalog, ws), /두 번/)
+  assert.throws(() => runCalc('retention', { basis: 'f1=ecommerce-payment=x' }, catalog, ws), /형식/)
+  assert.match(runCalc('retention', { event: '2026-12-01', basis: 'f1=ecommerce-payment ecommerce-contract' }, catalog, ws), /계약·청약철회 기록/)
+  const ics = join(mkdtempSync(join(tmpdir(), 'op-ics-')), 'a.ics')
+  runCalc('calendar', { ics }, catalog, ws)
+  assert.equal(statSync(ics).mode & 0o777, 0o600)
+  assert.throws(() => runCalc('calendar', { ics }, catalog, ws), /이미 있는 파일/)
 })
