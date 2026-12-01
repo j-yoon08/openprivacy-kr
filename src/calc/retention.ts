@@ -40,49 +40,95 @@ export type RetentionPeriod =
 // 복합 조건이나 예외가 붙은 문구를 단일 기간으로 잘못 해석하지 않도록 사건명을 한정합니다.
 const events = '((?:회원\\s*)?탈퇴|계약\\s*(?:종료|해지)|목적\\s*달성|수집|거래\\s*(?:종료|완료)|서비스\\s*종료|배송\\s*완료|동의\\s*철회)'
 const until = new RegExp('^' + events + '\\s*(?:(?:시\\s*)?까지|시|후)$')
-const immediate = new RegExp('^' + events + '\\s*(?:시|후)?$')
-const span = '(?:([0-9]+)\\s*년)?\\s*(?:([0-9]+)\\s*개월)?\\s*(?:([0-9]+)\\s*일)?'
+const immediate = new RegExp('^' + events + '\\s*(?:(?:시\\s*)?까지|시|후)?$')
+const span = '(?:([0-9]+)\\s*년(?:\\s*(반))?)?\\s*(?:([0-9]+)\\s*개월)?\\s*(?:([0-9]+)\\s*주(?:일)?)?\\s*(?:([0-9]+)\\s*일)?\\s*(?:([0-9]+)\\s*시간)?'
 const duration = new RegExp('^(?:' + events + '\\s*(?:후|시부터|일로부터|일부터|부터|로부터)\\s*)?' + span + '\\s*(?:간|동안)?\\s*(이내)?$')
 const note = /^(.*?)\s*[(（]([^()（）]*)[)）]$/
-const disposal = /^(.*?)\s*(?:(?:간|동안)\s*)?(?:(?:(?:보관|보유|보존|이용)\s*(?:한\s*)?)?(?:후|뒤)\s*)?(즉시|지체\s*없이)?\s*파기(?:함|합니다|한다)?$/
-const keep = /^(.*?)\s*(?:간|동안)?\s*(?:보관|보유|보존)(?:함|합니다|한다)?$/
-const indefinite = /영구|무기한|기한\s*(?:없이|없음)/
+const bareImmediate = /^(?:즉시|지체\s*없이)\s*(?:영구(?:적(?:으로)?)?\s*)?(?:파기|삭제)(?:함|합니다|한다)?$/
+const disposal = /^(.*?)\s*(?:(?:간|동안)\s*)?(?:(?:(?:보관|보유|보존|이용|저장|경과)\s*(?:한\s*)?)?(?:후|뒤)\s*)?(즉시|지체\s*없이)?\s*(?:복[구원]\s*불가능(?:하도록|한\s*방법으로)\s*)?(?:영구(?:적(?:으로)?)?\s*)?(?:파기|삭제)(?:함|합니다|한다)?$/
+const keep = /^(.*?)\s*(?:간|동안)?\s*(?:보관|보유|보존|저장)(?:함|합니다|한다)?$/
+// "영구적 삭제", "영구 파기" 같은 파기 방법은 영구 보유가 아닙니다.
+// 단독 "영구", "영구 보관·보유·보존·저장", "무기한", "기한 없이/없음"만 영구 보유로 분류합니다.
+const indefinite = /(?:^|(?:또는|혹은)\s*)영구(?:\s*(?:보관|보유|보존|저장))?(?:\s*(?:또는|혹은)|$)|영구(?:적(?:으로)?)?\s*(?:보관|보유|보존|저장)|무기한|기한\s*(?:없이|없음)/
 const alternative = /\s*(?:또는|혹은)\s*/
 
-function single(value: string, now: boolean): FixedPeriod | null {
-  const event = (now ? immediate : until).exec(value)
+function mergeNote(a?: string, b?: string): string | undefined {
+  if (a && b) return `${a}, ${b}`
+  return a ?? b
+}
+
+function single(raw: string): FixedPeriod | null {
+  let value = raw.trim()
+  if (!value) return null
+  if (bareImmediate.test(value)) return { kind: 'duration', event: '목적 달성', months: 0, days: 0 }
+
+  let now = false
+  let hasDisposal = false
+  const disp = disposal.exec(value)
+  if (disp && disp[1]) {
+    hasDisposal = true
+    now = Boolean(disp[2])
+    value = disp[1].trim()
+  } else {
+    const kept = keep.exec(value)
+    if (kept && kept[1]) value = kept[1].trim()
+  }
+
+  const event = (hasDisposal ? immediate : until).exec(value)
   if (event?.[1]) return now ? { kind: 'duration', event: event[1], months: 0, days: 0 } : { kind: 'until', event: event[1] }
-  const fixed = now ? null : duration.exec(value)
-  if (!fixed || (fixed[2] ?? fixed[3] ?? fixed[4]) === undefined) return null
-  const months = Number(fixed[2] ?? 0) * 12 + Number(fixed[3] ?? 0)
-  const days = Number(fixed[4] ?? 0)
-  if (!Number.isSafeInteger(months) || !Number.isSafeInteger(days) || months + days <= 0) return null
-  return { kind: 'duration', event: fixed[1] ?? null, months, days, ...(fixed[5] ? { within: true as const } : {}) }
+
+  const fixed = duration.exec(value)
+  if (!fixed) return null
+  const [, ev, yStr, half, mStr, wStr, dStr, hStr, within] = fixed
+  if ((yStr ?? mStr ?? wStr ?? dStr ?? hStr) === undefined) return null
+  const years = Number(yStr ?? 0)
+  const extraMonths = Number(mStr ?? 0)
+  const weeks = Number(wStr ?? 0)
+  const rawDays = Number(dStr ?? 0)
+  const hours = Number(hStr ?? 0)
+  if (half && (years <= 0 || mStr !== undefined)) return null
+  if (hStr !== undefined && hours <= 0) return null
+  const months = years * 12 + (half ? 6 : 0) + extraMonths
+  const hourDays = hours > 0 ? Math.ceil(hours / 24) : 0
+  const weekDays = weeks * 7
+  const days = weekDays + rawDays + hourDays
+  if (!Number.isSafeInteger(years) || !Number.isSafeInteger(months) || !Number.isSafeInteger(weekDays) || !Number.isSafeInteger(days) || !Number.isSafeInteger(hours)) return null
+  const isZeroDays = dStr !== undefined && yStr === undefined && mStr === undefined && wStr === undefined && hStr === undefined && rawDays === 0
+  if (months + days <= 0 && !isZeroDays) return null
+  const hourNote = hours > 0
+    ? `원문 ${hours}시간, ${hourDays}일로 ${hours % 24 === 0 ? '환산' : '올림 환산'}`
+    : undefined
+  return {
+    kind: 'duration',
+    event: ev ?? null,
+    months,
+    days,
+    ...(within ? { within: true as const } : {}),
+    ...(hourNote ? { note: hourNote } : {}),
+  }
 }
 
 export function parseRetention(text: string): RetentionPeriod {
-  let value = text.trim().replace(/\s+/g, ' ').replace(/[.。]$/, '')
-  if (indefinite.test(value) && !/영구\s*(?:삭제|파기)/.test(value)) return { kind: 'indefinite', text }
+  const normalized = text.trim().replace(/\s+/g, ' ').replace(/[.。]$/, '')
   // 끝에 붙은 괄호 주석("5년(전자상거래법)")은 기간과 분리해 메모로 남깁니다.
+  let value = normalized
   const notes: string[] = []
   for (let m = note.exec(value); m; m = note.exec(value)) {
     if (m[2]?.trim()) notes.unshift(m[2].trim())
     value = m[1] ?? ''
   }
-  // 끝의 "보관 후 파기", "즉시 파기" 같은 처리 문구를 떼어 냅니다.
-  let now = false
-  const end = disposal.exec(value) ?? keep.exec(value)
-  if (end && end[1]) {
-    now = Boolean(end[2])
-    value = end[1]
+  if (indefinite.test(normalized) || indefinite.test(value)) return { kind: 'indefinite', text }
+
+  const parenNote = notes.length ? notes.join(', ') : undefined
+  const one = single(value)
+  if (one) {
+    const combined = mergeNote(one.note, parenNote)
+    return combined ? { ...one, note: combined } : one
   }
-  const extra = notes.length ? { note: notes.join(', ') } : {}
-  const one = single(value, now)
-  if (one) return { ...one, ...extra }
   const parts = value.split(alternative)
-  if (!now && parts.length === 2) {
-    const [a, b] = parts.map((part) => single(part, false))
-    if (a && b) return { kind: 'either', options: [a, b], ...extra }
+  if (parts.length === 2) {
+    const [a, b] = parts.map((part) => single(part))
+    if (a && b) return parenNote ? { kind: 'either', options: [a, b], note: parenNote } : { kind: 'either', options: [a, b] }
   }
   return { kind: 'unknown', text }
 }
@@ -160,25 +206,66 @@ export interface RetentionResult {
   comparisons: Comparison[]
 }
 
-function compare(period: RetentionPeriod, basis: RetentionBasis, eventDate?: string): 'longer' | 'equal' | 'shorter' | 'unknown' {
+// 그레고리력에서 연속된 rem개월(0..11)이 취할 수 있는 달력 일수의 최소·최대값(월말 보정 포함).
+const monthMinDays = [0, 28, 59, 89, 120, 150, 181, 212, 242, 273, 303, 334] as const
+const monthMaxDays = [0, 31, 62, 92, 123, 153, 184, 215, 245, 276, 306, 337] as const
+
+/**
+ * 기준일(eventDate)이 없을 때 k개월(k >= 0)의 달력 일수 하한·상한을 계산합니다.
+ * 연 단위는 평년 365일(하한)과 4년당 윤일 최대 1일(상한: Math.ceil(years / 4))을 쓰고,
+ * 나머지 개월은 그레고리력 연속 월의 최소·최대 일수를 더합니다.
+ */
+function calendarMonthDayBounds(months: number): [number, number] {
+  const years = Math.floor(months / 12)
+  const rem = months % 12
+  return [
+    years * 365 + (monthMinDays[rem] ?? 0),
+    years * 365 + Math.ceil(years / 4) + (monthMaxDays[rem] ?? 0),
+  ]
+}
+
+function compareFixed(period: FixedPeriod, basis: RetentionBasis, eventDate?: string): 'longer' | 'equal' | 'shorter' | 'unknown' {
+  // "~ 시까지"(until)는 사건 발생 시점까지의 길이가 정해지지 않아 법정 기간과 직접 비교하지 않습니다.
   if (period.kind !== 'duration') return 'unknown'
   let order: number | null = null
-  if (period.days === 0) order = Math.sign(period.months - basis.months)
-  else if (validDate(eventDate)) {
+  if (period.months === 0 && period.days === 0) {
+    // 즉시 파기(0개월 0일)는 양의 법정 보존기간(최소 보존기간 포함)보다 항상 짧습니다.
+    order = basis.months > 0 ? -1 : 0
+  } else if (period.days === 0) {
+    order = Math.sign(period.months - basis.months)
+  } else if (period.months >= basis.months) {
+    // 공통 개월이 법정 개월 이상이고 추가 일수(days > 0)가 있으면 모든 기준일에서 엄격히 더 깁니다.
+    order = 1
+  } else if (validDate(eventDate)) {
     // 일 단위가 섞이면 달마다 길이가 다르므로 실제 기준일로 비교합니다.
     const mine = addSpan(eventDate, period.months, period.days)
     const theirs = addSpan(eventDate, basis.months, 0)
     if (mine && theirs) order = mine < theirs ? -1 : mine > theirs ? 1 : 0
+    else {
+      const [minDays, maxDays] = calendarMonthDayBounds(basis.months - period.months)
+      if (period.days < minDays) order = -1
+      else if (period.days > maxDays) order = 1
+    }
   } else {
-    const low = period.months * 28 + period.days
-    const high = period.months * 31 + period.days
-    if (high < basis.months * 28) order = -1
-    else if (low > basis.months * 31) order = 1
+    // 기준일이 없으면 부족한 개월 수(basis.months - period.months)의 달력 일수 범위와 비교해
+    // 어느 날짜에서도 결과가 바뀌지 않을 때만 단정하고, 경계 안쪽은 unknown으로 둡니다.
+    const [minDays, maxDays] = calendarMonthDayBounds(basis.months - period.months)
+    if (period.days < minDays) order = -1
+    else if (period.days > maxDays) order = 1
   }
   if (order === null) return 'unknown'
   // "N년 이내"는 상한만 정하므로 상한이 근거보다 짧을 때만 단정합니다.
   if (period.within) return order < 0 ? 'shorter' : 'unknown'
   return order > 0 ? 'longer' : order === 0 ? 'equal' : 'shorter'
+}
+
+function compare(period: RetentionPeriod, basis: RetentionBasis, eventDate?: string): 'longer' | 'equal' | 'shorter' | 'unknown' {
+  if (period.kind === 'either') {
+    const [a, b] = period.options.map((option) => compareFixed(option, basis, eventDate))
+    return a && a === b ? a : 'unknown'
+  }
+  if (period.kind !== 'duration' && period.kind !== 'until') return 'unknown'
+  return compareFixed(period, basis, eventDate)
 }
 
 export function calculateRetention(
