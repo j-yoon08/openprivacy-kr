@@ -1,0 +1,43 @@
+- id: ecommerce-ad
+  record: 표시·광고 기록
+  citation: 전자상거래 등에서의 소비자보호에 관한 법률 시행령 제6조제1항제1호
+  months: 6
+  scope: &commerce 전자상거래 사업자의 해당 거래기록에 적용합니다. 통신판매중개자는 자체 정보처리시스템에서 처리한 기록에 한합니다.
+  url: &commerceUrl https://www.law.go.kr/lsLinkCommonInfo.do?lsJoLnkSeq=1018638379
+  verify: true
+- id: ecommerce-contract
+  record: 계약·청약철회 기록
+  citation: 전자상거래 등에서의 소비자보호에 관한 법률 시행령 제6조제1항제2호
+  months: 60
+  scope: *commerce
+  url: *commerceUrl
+  verify: true
+- id: ecommerce-payment
+  record: 결제·재화 공급 기록
+  citation: 전자상거래 등에서의 소비자보호에 관한 법률 시행령 제6조제1항제3호
+  months: 60
+  scope: *commerce
+  url: *commerceUrl
+  verify: true
+- id: ecommerce-dispute
+  record: 소비자 불만·분쟁 처리 기록
+  citation: 전자상거래 등에서의 소비자보호에 관한 법률 시행령 제6조제1항제4호
+  months: 36
+  scope: *commerce
+  url: *commerceUrl
+  verify: true
+- id: telecom-internet
+  record: 전기통신사업자의 인터넷 로그·접속지 추적자료
+  citation: 통신비밀보호법 시행령 제41조제2항제2호
+  months: 3
+  minimum: true
+  scope: 통신비밀보호법 제2조제11호마목·사목에 해당하는 통신사실확인자료의 최소 보관기간입니다.
+  url: https://www.law.go.kr/LSW/lsLinkCommonInfo.do?chrClsCd=010202&lspttninfSeq=121362
+  verify: true
+- id: tax-books
+  record: 납세 장부·증거서류
+  citation: 국세기본법 제85조의3제2항
+  months: 60
+  scope: 해당 과세기간의 국세 법정신고기한이 지난 날부터 계산합니다. 역외거래는 7년이며 제26조의2제3항에 해당하면 별도 기한을 적용합니다.
+  url: https://www.law.go.kr/lsLinkCommonInfo.do?chrClsCd=010202&lsJoLnkSeq=1026647533
+  verify: true
