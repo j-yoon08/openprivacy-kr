@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { assess } from './assess.ts'
+import { calcJson, calendarIcs } from './calc/cli.ts'
 import { root, type Catalog } from './catalog.ts'
 import { documentKinds, render, type DocumentKind } from './documents.ts'
 import { loadLaw } from './law.ts'
@@ -22,12 +23,17 @@ const uploadMeta = z.strictObject({
 })
 
 /** 127.0.0.1에만 열고, Host와 토큰을 확인해 다른 웹사이트의 요청(DNS rebinding·CSRF)을 막습니다. */
+const calcInput = z.strictObject({
+  at: z.string().max(40), possible: z.boolean().optional(), subjects: z.string().max(12).optional(), sensitive: z.boolean().optional(), unique: z.boolean().optional(),
+  card: z.boolean().optional(), external: z.boolean().optional(), online: z.boolean().optional(), network: z.boolean().optional(),
+})
+
 export function createApp(ws: Workspace, catalog: Catalog): { server: Server; token: string } {
   const token = randomBytes(24).toString('hex')
   const server = createServer((req, res) => {
     handle(req, res).catch((e: unknown) => {
       if (res.headersSent) return void res.destroy()
-      const input = e instanceof InputError || e instanceof z.ZodError || e instanceof SyntaxError
+      const input = e instanceof InputError || e instanceof z.ZodError || e instanceof SyntaxError || e instanceof RangeError
       if (!input) console.error(e)
       send(res, input ? 400 : 500, { error: e instanceof z.ZodError ? z.prettifyError(e) : input ? (e as Error).message : '내부 오류' })
     })
@@ -64,6 +70,14 @@ export function createApp(ws: Workspace, catalog: Catalog): { server: Server; to
       return send(res, 200, state())
     }
     if (req.method === 'GET' && kind === 'law') return send(res, 200, lawView())
+    if (kind === 'calc' && name) {
+      if (req.method === 'GET' && name === 'calendar.ics') {
+        res.setHeader('content-disposition', 'attachment; filename="openprivacy-calendar.ics"')
+        return raw(res, 'text/calendar; charset=utf-8', Buffer.from(calendarIcs(ws)))
+      }
+      if (req.method === 'POST' && name === 'incident') return send(res, 200, calcJson('incident', calcInput.parse(JSON.parse((await body(req, 20_000)).toString('utf8'))), catalog, ws))
+      if (req.method === 'GET') return send(res, 200, calcJson(name, { event: url.searchParams.get('event') ?? undefined }, catalog, ws))
+    }
     if (req.method === 'POST' && kind === 'review') {
       const input = reviewInput.parse(JSON.parse((await body(req, 200_000)).toString('utf8')))
       if (name !== 'document') return send(res, 200, reviewSituation(loadLaw(catalog), input.text, input.topics))

@@ -62,3 +62,36 @@ export function runCalc(sub: string | undefined, o: CalcOptions, catalog: Catalo
   }
   throw new InputError(`calc 하위 명령을 고르세요\n\n${calcUsage}`)
 }
+
+/** 웹 화면용: 하위 명령의 구조화된 결과와 같은 내용의 Markdown을 함께 돌려줍니다. */
+export function calcJson(sub: string, o: CalcOptions, catalog: Catalog, ws: Workspace): { data: unknown; markdown: string } {
+  if (sub === 'incident') {
+    if (!o.at) throw new InputError('유출등을 안 일시가 필요합니다')
+    const r = calculateIncident({
+      learnedAt: o.at, breach: o.possible ? 'possible' : 'confirmed', affectedSubjects: o.subjects === undefined || o.subjects === '' ? undefined : Number(o.subjects),
+      sensitive: o.sensitive, uniqueId: o.unique, cardAccount: o.card, externalIllegalAccess: o.external, onlineService: o.online, networkIncident: o.network,
+    })
+    return { data: r, markdown: renderIncident(r) }
+  }
+  if (sub === 'numeric') { const r = auditNumericChecks(catalog, loadLaw(catalog)); return { data: r, markdown: renderNumericAudit(r) } }
+  const data = ws.load()
+  const a = () => assess(catalog, data, ws, today())
+  switch (sub) {
+    case 'fines': { const r = calculateFines(a(), loadFineRules()); return { data: r, markdown: renderFines(r) } }
+    case 'calendar': { const r = workspaceCalendar(ws); return { data: r, markdown: renderCalendar(r) } }
+    case 'facts': { const r = deriveFacts(data.flows, data.profile.facts); return { data: r, markdown: renderDerivedFacts(r) } }
+    case 'suggest': { const r = suggestAnswers(catalog, data, a()); return { data: r, markdown: renderSuggestions(r) } }
+    case 'thresholds': { const r = thresholds(catalog, data.profile); return { data: r, markdown: renderThresholds(r) } }
+    case 'risks': { const r = suggestRisks(a(), data); return { data: r, markdown: renderRiskSuggestions(r) } }
+    case 'retention': {
+      const byFlow = new Map(o.event ? data.flows.map((f) => [f.id, { eventDate: o.event }]) : [])
+      const r = calculateRetention(data.flows, loadRetentionBases(), byFlow)
+      return { data: r, markdown: renderRetention(r) }
+    }
+  }
+  throw new InputError(`없는 계산: ${sub}`)
+}
+
+export function calendarIcs(ws: Workspace): string {
+  return toIcs(workspaceCalendar(ws))
+}
