@@ -84,3 +84,40 @@ test('모목의 별표·법 본문 가지번호 차이와 제31조의 가지번�
   assert.match(renderFines(report), /별표 표기 제75조제2항제15호의2, 법 본문 제75조제2항제15호/)
   assert.match(renderFines(report), /차수 공통 2,000만원/)
 })
+
+const gapOf = (id: string) => {
+  const base = result('log-retention', { subjects: 50000 }, { 'log-retention': { value: 1 } })
+  const check = catalog.checks.find((c) => c.id === id)!
+  return { ...base, check, status: 'gap' as const, legal: true, sanctions: sanctionsFor(book, check.map.pipa) }
+}
+const fineOf = (id: string) => calculateFines({ checks: [gapOf(id)] }, rules)
+
+test('점검이 정한 항과 다른 항의 과태료·과징금은 붙이지 않는다', () => {
+  const cases: [string, string[], string[]][] = [
+    ['sup-monitor', [], ['① 5호']], // 제26조④: 과태료 없음, 제64조의2①5만
+    ['inc-possible', ['소'], []], // 제34조②: 제34조④ 신고(오목) 제외
+    ['prv-cctv-sign', [], []], // 제25조④: 제75조④9는 2026-03-10 삭제
+    ['prv-cctv-noaudio', [], []], // 제25조⑤: 형사처벌(제72조)만
+    ['prv-overseas-protect', ['처'], []], // 제28조의8④⑤: 3% 과징금은 ① 위반
+    ['prv-overseas', [], ['① 7호']], // 제28조의8①: 처목은 ④ 위반
+    ['prv-retain', ['바'], []], // 제21조③: 마목은 ① 위반
+  ]
+  for (const [id, labels, items] of cases) {
+    const [gap] = fineOf(id).gaps
+    assert.deepEqual(gap!.fines.map((r) => r.label), labels, id)
+    assert.deepEqual(gap!.surcharges.map((s) => s.item), items, id)
+  }
+  assert.equal(fineOf('sup-monitor').gaps[0]!.rangeManwon, null)
+  assert.doesNotMatch(renderFines(fineOf('sup-monitor')), /과태료 후보/)
+  assert.deepEqual(fineOf('prv-retain').gaps[0]!.rangeManwon, { min: 300, max: 1000 })
+  assert.doesNotMatch(renderFines(fineOf('prv-overseas-protect')), /과징금 상한|전체 매출액의 3%/)
+  assert.match(renderFines(fineOf('prv-cctv-sign')), /확인할 수 없습니다/)
+})
+
+test('과태료·과징금이 없고 형사처벌 조항만 있으면 그 조항을 알린다', () => {
+  const text = renderFines(fineOf('prv-cctv-noaudio'))
+  assert.match(text, /과태료·과징금 기준은 없고 형사처벌 조항이 있습니다: 법 제72조제1호/)
+  assert.doesNotMatch(text, /확인할 수 없습니다/)
+  assert.doesNotMatch(renderFines(fineOf('prv-cctv-sign')), /형사처벌/)
+  assert.doesNotMatch(renderFines(fineOf('sup-monitor')), /형사처벌|제71조/)
+})
