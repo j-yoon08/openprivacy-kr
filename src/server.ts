@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { assess } from './assess.ts'
 import { calcJson, calendarIcs } from './calc/cli.ts'
+import { rawIncidentKeys } from './calc/incident.ts'
 import { root, type Catalog } from './catalog.ts'
 import { documentKinds, render, type DocumentKind } from './documents.ts'
 import { loadLaw } from './law.ts'
@@ -23,10 +24,8 @@ const uploadMeta = z.strictObject({
 })
 
 /** 127.0.0.1에만 열고, Host와 토큰을 확인해 다른 웹사이트의 요청(DNS rebinding·CSRF)을 막습니다. */
-const calcInput = z.strictObject({
-  at: z.string().max(40), possible: z.boolean().optional(), subjects: z.string().max(12).optional(), sensitive: z.boolean().optional(), unique: z.boolean().optional(),
-  card: z.boolean().optional(), external: z.boolean().optional(), online: z.boolean().optional(), network: z.boolean().optional(),
-})
+// 값의 형식 검사와 한국어 안내는 parseIncidentInput이 맡습니다. 여기서는 알려진 항목만 남깁니다.
+const calcInput = z.record(z.string(), z.unknown()).transform((o) => Object.fromEntries(rawIncidentKeys.filter((k) => k in o).map((k) => [k, o[k]])))
 
 export function createApp(ws: Workspace, catalog: Catalog): { server: Server; token: string } {
   const token = randomBytes(24).toString('hex')
@@ -76,7 +75,7 @@ export function createApp(ws: Workspace, catalog: Catalog): { server: Server; to
         return raw(res, 'text/calendar; charset=utf-8', Buffer.from(calendarIcs(ws)))
       }
       if (req.method === 'POST' && name === 'incident') return send(res, 200, calcJson('incident', calcInput.parse(JSON.parse((await body(req, 20_000)).toString('utf8'))), catalog, ws))
-      if (req.method === 'GET') return send(res, 200, calcJson(name, { event: url.searchParams.get('event') ?? undefined }, catalog, ws))
+      if (req.method === 'GET') return send(res, 200, calcJson(name, { event: url.searchParams.get('event') ?? undefined, basis: url.searchParams.get('basis') ?? undefined }, catalog, ws))
     }
     if (req.method === 'POST' && kind === 'review') {
       const input = reviewInput.parse(JSON.parse((await body(req, 200_000)).toString('utf8')))

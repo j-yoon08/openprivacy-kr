@@ -3,6 +3,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { assess } from '../src/assess.ts'
+import { seoulDay } from '../src/workspace.ts'
 import { catalog, day, duty, result, setup, workspace } from './helpers.ts'
 
 test('접속기록: 5만명 이상이면 12개월 보관은 부족하다', () => {
@@ -129,9 +130,9 @@ test('답변이 바뀔 때만 시각을 찍고 이력을 남기며, 1년이 지�
   assert.deepEqual(log.map((l) => [l.check, l.from, l.to]), [['cry-password', null, 'yes'], ['cry-transit', null, 'no']])
   const later = new Date(Date.parse(first) + 400 * 86_400_000).toISOString().slice(0, 10)
   const r = assess(catalog, ws.load(), ws, later).checks.find((c) => c.check.id === 'cry-password')!
-  assert.equal(r.answeredAt, first.slice(0, 10))
+  assert.equal(r.answeredAt, seoulDay(new Date(first)), '판단일은 한국 날짜')
   assert.equal(r.stale, true)
-  assert.equal(assess(catalog, ws.load(), ws, first.slice(0, 10)).checks.find((c) => c.check.id === 'cry-password')!.stale, false)
+  assert.equal(assess(catalog, ws.load(), ws, seoulDay(new Date(first))).checks.find((c) => c.check.id === 'cry-password')!.stale, false)
 })
 
 test('답변 이력: 쓰기 실패 시 이력을 남기지 않고, 빠진 점검이 든 옛 파일도 저장을 막지 않는다', () => {
@@ -218,4 +219,14 @@ test('시작 안내: 판정을 많이 여는 상황 질문, 법적 의무부터 
   assert.equal(first.legal, true)
   const total = start.domains.reduce((n, d) => n + d.applicable, 0)
   assert.equal(total, checks.filter((c) => c.status !== 'na').length)
+})
+
+test('숫자 상한 점검: 기한형(즉시=0)과 자동 업데이트 0은 충족, 주기형 0은 수행하지 않음으로 본다', () => {
+  const { ws } = setup({ revenue: 2000 })
+  ws.save('answers', { 'ops-malware-update-days': { value: 0 }, 'inc-notify-hours': { value: 0 }, 'prv-request-days': { value: 0 }, 'acc-review': { value: 0 } })
+  const st = (id: string) => assess(catalog, ws.load(), ws, day).checks.find((c) => c.check.id === id)!.status
+  assert.notEqual(st('ops-malware-update-days'), 'gap')
+  assert.notEqual(st('inc-notify-hours'), 'gap')
+  assert.notEqual(st('prv-request-days'), 'gap')
+  assert.equal(st('acc-review'), 'gap')
 })

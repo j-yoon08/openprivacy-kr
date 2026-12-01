@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { inScope } from '../assess.ts'
 import type { Catalog, Check } from '../catalog.ts'
-import { evaluate } from '../condition.ts'
+import { evaluate, missingFacts } from '../condition.ts'
 import { addDays, isoTime, seoulDay, today, InputError, type Evidence, type EvidenceState, type Workspace, type WorkspaceData } from '../workspace.ts'
 
 export interface CalendarEvent {
@@ -16,6 +16,8 @@ export interface CalendarEvent {
 
 export interface CalendarResult {
   asOf: string
+  /** workspaceCalendar가 넣는 작업공간 식별자(절대 경로 해시). toIcs UID에 쓴다. */
+  workspaceId?: string
   events: CalendarEvent[]
   unscheduled: { id: string; title: string; reason: string }[]
 }
@@ -77,14 +79,55 @@ function watchEvents(catalog: Catalog, asOf: string): CalendarEvent[] {
   return events
 }
 
-/** 파일 증적의 무결성을 검사한 뒤 작업공간 일정을 계산한다. */
+/** 파일 증적의 무결성을 검사한 뒤 작업공간 일정을 계산한다. 작업공간 경로로 ICS UID를 구분한다. */
 export function workspaceCalendar(workspace: Workspace, asOf = today()): CalendarResult {
   const data = workspace.load()
   const states = new Map<string, EvidenceState['state']>()
   for (const e of data.evidence) {
     if (e.file) states.set(e.id, workspace.evidenceState(e, asOf).state)
   }
-  return calendar(workspace.catalog, data, asOf, states)
+  const workspaceId = createHash('sha256').update(workspace.dir).digest('hex').slice(0, 32)
+  return { ...calendar(workspace.catalog, data, asOf, states), workspaceId }
+}
+
+// 같은 의무를 수준 점검과 주기 점검으로 나눠 묻는 쌍(주기 점검 → 수준 점검). 같은 ISMS-P 항목에 연결된다.
+const pairedChecks = new Map([
+  ['gov-risk-cycle', 'gov-risk-method'], ['gov-audit-cycle', 'gov-audit'],
+  ['gov-domestic-agent-cycle', 'gov-domestic-agent'], ['inc-drill-cycle', 'inc-drill'],
+  ['pub-pentest-cycle', 'inc-public-pentest'], ['acc-review', 'pub-access'], ['inc-vuln', 'pub-vuln'],
+])
+const siblings = new Map([...pairedChecks, ...[...pairedChecks].map(([a, b]) => [b, a] as const)])
+const levelOfPair = new Set(pairedChecks.values())
+
+// 계획서·초안은 수행 기록이 아니다. '보안'·'안내' 같은 낱말 속 '안'은 제외한다.
+// '계획'이 들어가도 결과·완료·기록·참석·이수 또는 계획 뒤의 이행·실시·수행 기록은 수행 증적이다.
+const draftTitle = /초안|시안|(?:^|[^가-힣])안(?:[^가-힣]|$)/
+const executionTitle = /결과|완료|기록|참석|이수|수료|(?:이행|실시|수행)(?!.*계획)/
+
+function isPlanTitle(title: string): boolean {
+  if (draftTitle.test(title)) return true
+  return /계획/.test(title) && !executionTitle.test(title)
+}
+
+interface Outcome {
+  check: Check
+  applies: boolean | 'unknown'
+  failed: boolean
+  event?: CalendarEvent
+  reason?: string
+}
+
+function newer(e: Evidence, previous?: Evidence): boolean {
+  return !previous || e.collectedOn > previous.collectedOn || (e.collectedOn === previous.collectedOn && e.id < previous.id)
+}
+
+// 이행 확인 필요 > 날짜 확정 > 일정 미정 순. 둘 다 날짜가 있으면 더 이른 날짜를 쓴다.
+function preferred(a: Outcome, b: Outcome): Outcome {
+  const rank = (o: Outcome) => o.failed ? 0 : o.event ? 1 : 2
+  if (rank(a) !== rank(b)) return rank(a) < rank(b) ? a : b
+  if (a.event && b.event && a.event.date !== b.event.date) return a.event.date < b.event.date ? a : b
+  if (!a.event && (a.applies === true) !== (b.applies === true)) return a.applies === true ? a : b
+  return levelOfPair.has(a.check.id) ? a : b
 }
 
 /** 파일 증적이 있으면 workspace.evidenceState로 확인한 상태를 전달한다. */
@@ -94,19 +137,40 @@ export function calendar(catalog: Catalog, data: CalendarData, asOf = today(),
   const events = watchEvents(catalog, asOf)
   const unscheduled: CalendarResult['unscheduled'] = []
   const { facts, targets } = data.profile
-  const latestEvidence = new Map<string, Evidence>()
+  const performed = new Map<string, { done?: Evidence; plan?: Evidence }>()
   for (const e of data.evidence) {
     const state = evidenceStates.get(e.id)
     if (e.file && !state) throw new InputError(`증적 ${e.id}의 파일 상태를 먼저 확인하세요.`)
-    if (state === 'missing' || state === 'modified') continue
+    if (state === 'missing' || state === 'modified') {
+      const problem = state === 'missing' ? '증적 파일이 없습니다' : '증적 파일이 등록 후 변경되었습니다(해시 불일치)'
+      events.push({ kind: 'evidence', id: e.id, date: asOf, title: `증적 파일 확인 필요 · ${e.title}`,
+        basis: `${problem}. 파일을 확인하거나 다시 등록하세요. 수행 증적과 만료 일정에서 제외했습니다.`, overdue: true })
+      continue
+    }
+    const date = addDays(e.collectedOn, e.validDays)
+    events.push({ kind: 'evidence', id: e.id, date, title: `증적 만료 · ${e.title}`,
+      basis: `수집일 ${e.collectedOn}부터 ${e.validDays}일`, overdue: date < asOf })
+    const slot = isPlanTitle(e.title) ? 'plan' : 'done'
     for (const checkId of e.checks) {
-      const previous = latestEvidence.get(checkId)
-      if (!previous || e.collectedOn > previous.collectedOn || (e.collectedOn === previous.collectedOn && e.id < previous.id)) {
-        latestEvidence.set(checkId, e)
-      }
+      const entry = performed.get(checkId) ?? {}
+      if (newer(e, entry[slot])) entry[slot] = e
+      performed.set(checkId, entry)
     }
   }
+  // 같은 의무의 쌍 점검은 증적을 함께 쓴다. 계획 수립이 의무인 점검은 계획서가 수행 증적이다.
+  const evidenceFor = (check: Check): { done?: Evidence; plan?: Evidence } => {
+    let done: Evidence | undefined
+    let plan: Evidence | undefined
+    for (const id of [check.id, siblings.get(check.id)]) {
+      const entry = id ? performed.get(id) : undefined
+      if (entry?.done && newer(entry.done, done)) done = entry.done
+      if (entry?.plan && newer(entry.plan, plan)) plan = entry.plan
+    }
+    if (check.id.endsWith('-plan') && plan && newer(plan, done)) return { done: plan }
+    return { done, plan }
+  }
   const obligations = new Map(catalog.obligations.map(o => [o.id, o]))
+  const outcomes = new Map<string, Outcome>()
   for (const check of catalog.checks) {
     if (!inScope(check, targets).length) continue
     const applies = check.when ? evaluate(check.when, facts, catalog.conditions) : true
@@ -124,12 +188,78 @@ export function calendar(catalog: Catalog, data: CalendarData, asOf = today(),
     const level = check.type === 'level' ? levelCycle(check) : undefined
     const numeric = check.type === 'number' && /주기/.test(check.need) && (check.unit === '개월' || check.unit === '일')
     if (!numeric && !level) continue
-    const pending = (reason: string) => unscheduled.push({ id: check.id, title: check.need, reason })
+    const pending = (reason: string) => outcomes.set(check.id, { check, applies, failed: false, reason })
+    // 미이행이 확인된 의무는 다음 일정을 만들지 않고 오늘 처리할 항목으로 둔다.
+    const notDone = (reason: string, action = '이행 후 수행일과 증적을 기록하세요.') => outcomes.set(check.id, { check, applies, failed: true,
+      event: { kind: 'periodic', id: check.id, date: asOf, title: `이행 확인 필요 · ${check.need}`,
+        basis: `${reason} 다음 일정을 계산하지 않습니다. ${action}`, overdue: true } })
+    if (answer?.value === 'na') {
+      notDone('해당 없음으로 답했지만 제외 사유가 없습니다.', '제외 사유를 적거나 이행 후 수행일과 증적을 기록하세요.')
+      continue
+    }
     if (applies === 'unknown') {
       pending('적용 여부를 판단할 조직 상황을 입력하세요.')
       continue
     }
-    const evidence = latestEvidence.get(check.id)
+    let rule: NonNullable<Check['rules']>[number] | undefined
+    if (level) {
+      if (answer?.value === 'no' || answer?.value === 'partial') {
+        notDone(`답변이 ${answer.value === 'no' ? '미이행' : '일부 이행'}입니다(${level.basis}).`)
+        continue
+      }
+    } else {
+      const value = answer?.value
+      // 0이 자동·즉시를 뜻하는 점검은 따로 정기 일정을 둘 필요가 없습니다(답변 재확인은 별도로 남습니다).
+      if (value === 0 && check.zeroPasses === true) continue
+      // 평가기와 같은 우선순위. 앞선 규칙의 적용 여부를 모르면 뒤 규칙도 후보로 보고 확정된 규칙에서만 멈춘다.
+      const candidates: NonNullable<Check['rules']> = []
+      const missing = new Set<string>()
+      let determined: NonNullable<Check['rules']>[number] | undefined
+      for (const r of check.rules ?? []) {
+        const v = r.when ? evaluate(r.when, facts, catalog.conditions) : true
+        if (v === false) continue
+        candidates.push(r)
+        if (v === true) {
+          if (candidates.length === 1) determined = r
+          break
+        }
+        for (const id of missingFacts(r.when!, facts, catalog.conditions)) missing.add(id)
+      }
+      const satisfies = (r: NonNullable<Check['rules']>[number], v: number) =>
+        (r.gte === undefined || v >= r.gte) && (r.lte === undefined || ((v > 0 || (v === 0 && check.zeroPasses === true)) && v <= r.lte))
+      if (typeof value === 'number' && Number.isFinite(value) && candidates.length > 0 && candidates.every(r => !satisfies(r, value))) {
+        const unit = check.unit ?? ''
+        const limits = [...new Set(candidates.filter(r => r.lte !== undefined).map(r => `${r.lte}${unit}`))]
+        const limitText = limits.length > 1 ? `후보 기준 ${limits.join(' 또는 ')}` : limits.length === 1 ? `기준 ${limits[0]}` : '기준'
+        const basisText = candidates.map(r => r.basis).join(' / ')
+        const unknownNote = determined ? '' : missing.size
+          ? ` 적용 기준 확정을 위해 조직 상황(${[...missing].map(id => catalog.facts.get(id)?.label ?? id).join(', ')})을 확인하세요.`
+          : ' 적용 기준을 확정하려면 조직 상황을 확인하세요.'
+        const detail = value === 0
+          ? `입력 0${unit}은 미실시로 ${limitText} 이하를 충족하지 않습니다(${basisText}).`
+          : value < 0
+            ? `입력 ${value}${unit}은 유효한 주기가 아니어 ${limitText} 이하를 충족하지 않습니다(${basisText}).`
+            : limits.length > 1
+              ? `입력 ${value}${unit}이 ${limitText}을 모두 넘어 충족하지 않습니다(${basisText}).`
+              : `입력 ${value}${unit}이 ${limitText}을 넘어 충족하지 않습니다(${basisText}).`
+        notDone(detail + unknownNote)
+        continue
+      }
+      if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)) {
+        pending('일정 계산에는 양의 정수 주기가 필요합니다.')
+        continue
+      }
+      rule = determined
+      if (!rule?.lte) {
+        pending('적용 주기를 결정할 기준과 조직 상황을 확인하세요.')
+        continue
+      }
+    }
+    const { done: evidence, plan } = evidenceFor(check)
+    if (!evidence && plan) {
+      pending(`연결된 증적 ${plan.id}는 계획 문서로 보여 수행일로 쓰지 않습니다. 실제 수행 기록을 연결하세요.`)
+      continue
+    }
     const performedOn = evidence?.collectedOn ?? at
     if (!performedOn || (!evidence && answer?.value === undefined)) {
       pending('수행 증적이나 날짜가 있는 답변이 필요합니다.')
@@ -145,21 +275,11 @@ export function calendar(catalog: Catalog, data: CalendarData, asOf = today(),
       date = addMonths(performedOn, level.months)
       basis = level.basis
     } else {
-      const value = answer?.value
-      if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)) {
-        pending('일정 계산에는 양의 정수 주기가 필요합니다.')
-        continue
-      }
-      // 평가기와 같은 우선순위. 앞선 규칙이 미정이면 뒤의 권장값을 확정하지 않는다.
-      const rule = check.rules?.find(r => !r.when || evaluate(r.when, facts, catalog.conditions) !== false)
-      if (!rule?.lte || (rule.when && evaluate(rule.when, facts, catalog.conditions) !== true)) {
-        pending('적용 주기를 결정할 기준과 조직 상황을 확인하세요.')
-        continue
-      }
-      const interval = Math.min(rule.lte, value ?? rule.lte)
+      const value = answer?.value as number | undefined
+      const interval = Math.min(rule!.lte!, value ?? rule!.lte!)
       date = check.unit === '일' ? addDays(performedOn, interval) : addMonths(performedOn, interval)
       const current = value === undefined ? '조직 주기 미입력' : `입력 ${value}${check.unit}`
-      basis = `${rule.basis} · ${current}, 일정 ${interval}${check.unit}`
+      basis = `${rule!.basis} · ${current}, 일정 ${interval}${check.unit}`
     }
     const effective = /(\d{4}-\d{2}-\d{2}) 시행/.exec(basis)?.[1]
     if (effective && date < effective) {
@@ -173,13 +293,23 @@ export function calendar(catalog: Catalog, data: CalendarData, asOf = today(),
     }
     const anchor = evidence ? `최근 수행 증적 ${evidence.id} 수집일 ${performedOn} 기준`
       : `${performedOn} 답변일 기준 추정(수행일 증적 없음)`
-    events.push({ kind: 'periodic', id: check.id, date, title: `정기 일정 · ${check.need}`,
-      basis: `${basis} · ${anchor}`, overdue: date < asOf })
+    outcomes.set(check.id, { check, applies, failed: false, event: { kind: 'periodic', id: check.id, date,
+      title: `정기 일정 · ${check.need}`, basis: `${basis} · ${anchor}`, overdue: date < asOf } })
   }
-  for (const evidence of data.evidence) {
-    const date = addDays(evidence.collectedOn, evidence.validDays)
-    events.push({ kind: 'evidence', id: evidence.id, date, title: `증적 만료 · ${evidence.title}`,
-      basis: `수집일 ${evidence.collectedOn}부터 ${evidence.validDays}일`, overdue: date < asOf })
+  const merged = new Set<string>()
+  for (const [id, own] of outcomes) {
+    if (merged.has(id)) continue
+    const otherId = siblings.get(id)
+    const other = otherId ? outcomes.get(otherId) : undefined
+    let chosen = own
+    let note = ''
+    if (other) {
+      merged.add(other.check.id)
+      chosen = preferred(own, other)
+      note = ` · 같은 의무 점검 ${(chosen === own ? other : own).check.id}와 통합`
+    }
+    if (chosen.event) events.push({ ...chosen.event, basis: chosen.event.basis + note })
+    else unscheduled.push({ id: chosen.check.id, title: chosen.check.need, reason: chosen.reason! + note })
   }
   events.sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id))
   return { asOf, events, unscheduled }
@@ -227,7 +357,8 @@ function fold(line: string): string {
 }
 
 /** 여러 작업공간을 같은 달력에 가져올 때 workspaceId로 UID를 구분한다. */
-export function toIcs({ events }: CalendarResult, generatedAt = new Date(), workspaceId = 'default'): string {
+export function toIcs(result: CalendarResult, generatedAt = new Date(), workspaceId = result.workspaceId ?? 'default'): string {
+  const { events } = result
   if (!events.length) throw new RangeError('내보낼 일정이 없습니다.')
   const stamp = generatedAt.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')
   const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//openprivacy-kr//준수 일정//KO']

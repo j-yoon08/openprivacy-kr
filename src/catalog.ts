@@ -33,6 +33,8 @@ const checkSchema = z
     type: z.enum(['level', 'number']).default('level'),
     unit: z.string().optional(),
     rules: z.array(ruleSchema).optional(),
+    /** 상한형 숫자 점검에서 0이 '즉시'나 '자동'을 뜻하면 true. 기본은 0을 '하지 않음'으로 봅니다(주기형). */
+    zeroPasses: z.boolean().optional(),
     fix: z.array(z.string()).min(1),
     evidence: z.array(z.string()).min(1),
     map: z.strictObject({

@@ -10,6 +10,11 @@ export interface Suggestion extends Signal {
   need: string
   current: Answer['value']
   disagrees: boolean
+  /**
+   * apply: 답이 없거나 자료가 기존 답변과 충돌(disagrees)해 제안값으로 바꿀 수 있다.
+   * info: 기존 답변을 뒷받침하는 참고 자료이거나 충족·해당 없음 상태라 덮어쓰지 않는다.
+   */
+  action: 'apply' | 'info'
 }
 
 const filled = (v: unknown): boolean =>
@@ -125,7 +130,7 @@ export function suggestAnswers(catalog: Catalog, data: WorkspaceData, assessment
   })
 
   const out: Suggestion[] = []
-  for (const { check, evidenceIds } of assessment.checks) {
+  for (const { check, evidenceIds, status } of assessment.checks) {
     if (check.type !== 'level' || (check.when && evaluate(check.when, data.profile.facts, catalog.conditions) !== true)) continue
     // assess가 파일의 해시·존재 여부·만료일을 확인한 증적 ID를 재사용한다.
     if (evidenceIds.length) add(check.id, {
@@ -136,9 +141,10 @@ export function suggestAnswers(catalog: Catalog, data: WorkspaceData, assessment
     if (!items?.length) continue
     const suggested = items.some(s => s.suggested === 'no') ? 'no' : items.some(s => s.suggested === 'yes') ? 'yes' : 'partial'
     const current = data.answers[check.id]?.value
+    const disagrees = suggested === 'no' && (current === 'yes' || current === 'partial')
+    const action = disagrees || (current === undefined && status !== 'met' && status !== 'na') ? 'apply' : 'info'
     out.push({
-      checkId: check.id, need: check.need, suggested, current,
-      disagrees: suggested === 'no' && (current === 'yes' || current === 'partial'),
+      checkId: check.id, need: check.need, suggested, current, disagrees, action,
       reason: [...new Set(items.map(s => s.reason))].join(' '), sources: [...new Set(items.flatMap(s => s.sources))],
     })
   }
@@ -152,7 +158,10 @@ export function renderSuggestions(suggestions: readonly Suggestion[]): string {
   const lines = ['# 점검 답변 제안', '']
   if (!suggestions.length) return [...lines, '현재 자료로 제안할 답변이 없습니다.'].join('\n')
   for (const s of suggestions) {
-    const label = s.suggested === 'partial' && s.current === 'yes' ? '기존 답변 ‘예’의 보충 근거' : names[s.suggested]
+    const current = s.current === undefined ? '' : typeof s.current === 'number' ? String(s.current) : names[s.current]
+    const label = s.action === 'apply' ? names[s.suggested]
+      : s.suggested === 'partial' && s.current === 'yes' ? '참고 · 기존 답변 ‘예’의 보충 근거'
+        : current ? `참고 · 기존 답변 ‘${current}’ 유지 (자료상 ${names[s.suggested]})` : `참고 · ${names[s.suggested]}`
     lines.push(`- **${label}** · ${markdownText(s.need)} (${s.checkId})`)
     if (s.disagrees && s.current !== undefined)
       lines.push(`  - 기존 답변과 다름 · 기존 답변은 ${typeof s.current === 'number' ? s.current : names[s.current]}입니다.`)

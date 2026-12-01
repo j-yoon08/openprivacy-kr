@@ -43,11 +43,12 @@ ${calcUsage}
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
+    allowNegative: true,
     options: {
       dir: { type: 'string', default: 'openprivacy' }, port: { type: 'string', default: '4820' }, json: { type: 'boolean' }, strict: { type: 'boolean' },
       output: { type: 'string', short: 'o' }, title: { type: 'string' }, text: { type: 'string' }, file: { type: 'string' }, yes: { type: 'string' }, no: { type: 'string' }, full: { type: 'boolean' }, checks: { type: 'string' }, owner: { type: 'string', default: '' }, days: { type: 'string', default: '365' }, help: { type: 'boolean', short: 'h' },
-      at: { type: 'string' }, possible: { type: 'boolean' }, subjects: { type: 'string' }, sensitive: { type: 'boolean' }, unique: { type: 'boolean' }, card: { type: 'boolean' },
-      external: { type: 'boolean' }, online: { type: 'boolean' }, network: { type: 'boolean' }, ics: { type: 'string' }, event: { type: 'string' },
+      at: { type: 'string' }, subjects: { type: 'string' }, sensitive: { type: 'boolean' }, unique: { type: 'boolean' }, card: { type: 'boolean' }, external: { type: 'boolean' },
+      'possible-at': { type: 'string' }, ground: { type: 'string' }, online: { type: 'boolean' }, network: { type: 'boolean' }, 'network-at': { type: 'string' }, ics: { type: 'string' }, event: { type: 'string' }, basis: { type: 'string' },
     },
   })
   const [cmd, sub, arg] = positionals
@@ -109,7 +110,7 @@ async function main(): Promise<void> {
       return
     }
     case 'calc':
-      return void process.stdout.write(runCalc(sub, values, catalog, ws))
+      return void process.stdout.write(runCalc(sub, { ...values, possibleAt: values['possible-at'], networkAt: values['network-at'] }, catalog, ws))
     case 'next': {
       const { start } = assess(catalog, ws.load(), ws, today())
       console.log('먼저 답할 상황 질문 (판정이 많이 열리는 순)')

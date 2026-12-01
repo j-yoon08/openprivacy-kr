@@ -1857,6 +1857,10 @@ label.field.is-missing select {
   border-color: var(--warn-line);
   border-left: 3px solid var(--warn);
 }
+.calc-card.is-info {
+  border-color: var(--info-line);
+  border-left: 3px solid var(--info);
+}
 .calc-card-head {
   display: flex;
   align-items: flex-start;
@@ -1933,18 +1937,44 @@ label.field.is-missing select {
 .calc-field-help {
   display: block;
 }
+.calc-form-intro {
+  margin: 0;
+}
+.calc-fieldset {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+.calc-fieldset > legend {
+  padding: 0 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.calc-meta-stamps {
+  gap: 4px 14px;
+}
 .calc-at-row {
   display: flex;
   gap: 6px;
   align-items: center;
+  flex-wrap: wrap;
   min-width: 0;
 }
 .calc-at-row input {
-  flex: 1 1 180px;
+  flex: 1 1 200px;
   min-width: 0;
+}
+.calc-at-btns {
+  flex-shrink: 0;
 }
 .calc-at-row button {
   flex-shrink: 0;
+  white-space: nowrap;
 }
 .calc-incident-results {
   display: flex;
@@ -2139,6 +2169,172 @@ label.field.is-missing select {
   margin-bottom: 0;
 }
 
+.calc-row-urgent {
+  background: var(--bad-bg);
+}
+.calc-row-urgent td:first-child {
+  box-shadow: inset 3px 0 0 var(--bad);
+}
+.calc-date-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  white-space: nowrap;
+}
+.calc-cal-title-cell {
+  min-width: 180px;
+}
+.calc-cal-basis-cell {
+  min-width: 220px;
+}
+.calc-action-cell {
+  white-space: nowrap;
+}
+.calc-action-cell button {
+  white-space: nowrap;
+}
+
+.calc-risk-asset {
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--soft);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.calc-risk-asset.is-needs-asset {
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+}
+.calc-risk-asset-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 14px;
+  min-width: 0;
+}
+.calc-risk-asset-controls label.field {
+  margin-bottom: 0;
+}
+.calc-risk-asset-help {
+  margin: 0;
+}
+
+.calc-ret-row {
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.calc-ret-row.is-transfer {
+  border-left: 3px solid var(--info);
+}
+.calc-ret-row.is-indefinite {
+  border-color: var(--bad-line);
+  border-left: 3px solid var(--bad);
+  background: var(--bad-bg);
+}
+.calc-ret-row-head {
+  gap: 6px 8px;
+}
+.calc-ret-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px 14px;
+  min-width: 0;
+}
+.calc-ret-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+}
+.calc-ret-cell > .stack {
+  align-items: flex-start;
+}
+.calc-ret-label {
+  font-weight: 500;
+}
+.calc-ret-comparisons {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.calc-ret-comp-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.calc-ret-comp-item {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.calc-ret-comp-msg {
+  margin: 0;
+  color: var(--ink);
+}
+.calc-basis-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+.calc-basis-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.45;
+  min-width: 0;
+}
+.calc-basis-opt:hover {
+  background: var(--soft);
+}
+.calc-basis-opt.is-candidate {
+  border-color: var(--warn-line);
+}
+.calc-basis-opt.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.calc-basis-opt input {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+.calc-basis-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.calc-basis-reason {
+  display: block;
+}
+
 /* Breakpoints */
 @media (max-width: 1079px) {
   .review-grid,
@@ -2195,6 +2391,7 @@ label.field.is-missing select {
   .btn-link,
   .calc-tab,
   .calc-check-item,
+  .calc-basis-opt,
   .nav-item,
   input:not([type="checkbox"]):not([type="radio"]),
   select:not([multiple]),
@@ -2213,8 +2410,14 @@ label.field.is-missing select {
     min-height: 44px;
   }
   .calc-kpi-grid-2,
-  .calc-threshold-grid {
+  .calc-threshold-grid,
+  .calc-risk-asset-controls,
+  .calc-ret-grid,
+  .calc-basis-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .calc-fieldset {
+    padding: 10px;
   }
   .calc-at-row {
     flex-wrap: wrap;

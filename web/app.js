@@ -145,6 +145,8 @@ const calcState = {
   tab: 'incident',
   calendarKind: 'all',
   retentionEvent: '',
+  retentionBases: new Map(),
+  retentionFocus: null,
   incidentForm: null,
   incidentResult: null,
   incidentError: '',
@@ -4768,7 +4770,7 @@ const calcTabs = [
   {
     id: 'incident',
     label: '유출 대응 계산기',
-    summary: '유출등 인지 시각과 사실관계로 통지·신고 대상, 72·24시간 기한, 필수 고지 항목과 예외를 계산합니다.',
+    summary: '유출 확인 집단과 가능성 집단, 침해사고 인지 시각으로 통지·신고 대상과 72·24시간 기한, 필수 고지 항목과 예외를 계산합니다.',
     endpoint: null,
   },
   {
@@ -4816,7 +4818,7 @@ const calcTabs = [
   {
     id: 'retention',
     label: '보유기간',
-    summary: '처리 흐름의 보유기간 문구를 해석해 기준 사건일로부터 파기 예정일을 계산합니다.',
+    summary: '처리 흐름과 국외 이전 건의 보유기간을 해석해 파기 예정일을 계산하고, 직접 고른 법정 보존 근거와 비교합니다.',
     endpoint: '/api/calc/retention',
   },
   {
@@ -4851,9 +4853,58 @@ const derivedFactFallback = {
 
 const answerValueNames = { yes: '예', partial: '일부', no: '아니오', na: '해당 없음' }
 const incidentDutyLabels = { required: '대상', notRequired: '해당 없음', verify: '확인 필요' }
-const calendarKindNames = { periodic: '정기 의무', evidence: '증적 만료', reconfirm: '답변 재확인', watch: '법령 시행·주시' }
+const incidentGroundOptions = {
+  '': '미확인 (확인 필요)',
+  unlawfulAccessUnidentified: '불법접근 발생 · 대상자 특정 곤란 (제1호)',
+  otherSubjectsAtRisk: '일부 유출 확인 · 다른 정보주체 위험 인정 (제2호)',
+  neither: '해당 없음 (위 두 요건 모두 아님)',
+}
+const calendarKindNames = { periodic: '정기 의무', evidence: '증적 만료·확인', reconfirm: '답변 재확인', watch: '법령 시행·주시' }
 const thresholdOpNames = { gte: '이상', gt: '초과', lte: '이하', lt: '미만' }
+const thresholdAspectMeta = {
+  legal: { cls: 's-verify', text: '법정 의무' },
+  rule: { cls: 's-noEvidence', text: '기준 변경' },
+}
 const calcNumFmt = new Intl.NumberFormat('ko-KR', { maximumSignificantDigits: 21 })
+
+function formatSanctionItem(item) {
+  const s = String(item ?? '')
+  const m = /^(?:([①-⑳]) )?(\d+)(의\d+)?호$/.exec(s)
+  if (!m) return s ? ` ${s}` : ''
+  const para = m[1] ? `제${'①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'.indexOf(m[1]) + 1}항` : ''
+  return `${para}제${m[2]}호${m[3] ?? ''}`
+}
+
+function formatRetentionSpan(months, days = 0) {
+  if (months === 0 && days === 0) return '즉시 파기'
+  const parts = []
+  const years = Math.floor(months / 12)
+  const remMonths = months % 12
+  if (years > 0) parts.push(`${years}년`)
+  if (remMonths > 0) parts.push(`${remMonths}개월`)
+  if (days > 0) parts.push(`${days}일`)
+  return parts.join(' ') || '즉시 파기'
+}
+
+function formatFixedRetentionPeriod(period) {
+  if (period.kind === 'until') return `${period.event} 시까지`
+  if (period.months === 0 && period.days === 0) return `${period.event ? `${period.event} 시 ` : ''}즉시 파기`
+  return `${period.event ? `${period.event} 후 ` : ''}${formatRetentionSpan(period.months, period.days)}${period.within ? ' 이내' : ''}`
+}
+
+function serializeRetentionBases() {
+  const validFlows = new Set((state?.data?.flows ?? []).map((f) => f.id))
+  const parts = []
+  for (const [flowId, idSet] of [...calcState.retentionBases.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    if (!validFlows.has(flowId)) {
+      calcState.retentionBases.delete(flowId)
+      continue
+    }
+    const ids = [...idSet].filter(Boolean).sort()
+    if (ids.length) parts.push(`${flowId}=${ids.join('+')}`)
+  }
+  return parts.join(',')
+}
 
 function formatAnswerValue(v) {
   if (v === undefined) return '미응답'
@@ -4931,11 +4982,6 @@ function splitIncidentSteps(duty) {
     }
   }
   return { checklist, exceptions }
-}
-
-function formatMonthsSpan(months) {
-  if (months % 12 === 0) return `${months / 12}년`
-  return `${months}개월`
 }
 
 function calcView() {
@@ -5033,37 +5079,83 @@ function calcView() {
       const onlineFact = state.data.profile.facts.onlineService
       calcState.incidentForm = {
         at: nowKstLocal(),
-        possible: false,
         subjects: '',
         sensitive: '',
         unique: '',
         card: '',
         external: '',
+        possibleAt: '',
+        ground: '',
         online: onlineFact === true ? 'true' : onlineFact === false ? 'false' : '',
         network: '',
+        networkAt: '',
       }
     }
     const f = calcState.incidentForm
     const triOptions = { '': '미확인', true: '예', false: '아니오' }
 
-    const atInput = h('input', {
-      type: 'datetime-local',
-      name: 'at',
-      required: true,
-      value: f.at,
-      oninput: (e) => {
-        f.at = e.target.value
-      },
-      onchange: (e) => {
-        f.at = e.target.value
-      },
-    })
+    const timeCtrl = (name, label, placeholder, help) => {
+      const inp = h('input', {
+        type: 'text',
+        name,
+        autocomplete: 'off',
+        value: f[name],
+        placeholder,
+        oninput: (e) => {
+          f[name] = e.target.value
+        },
+        onchange: (e) => {
+          f[name] = e.target.value
+        },
+      })
+      const row = h(
+        'div',
+        { class: 'calc-at-row' },
+        inp,
+        h(
+          'div',
+          { class: 'row calc-at-btns' },
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'compact',
+              onclick: () => {
+                f[name] = nowKstLocal()
+                inp.value = f[name]
+              },
+            },
+            '현재 시각',
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'compact ghost',
+              onclick: () => {
+                f[name] = ''
+                inp.value = ''
+              },
+            },
+            '지우기',
+          ),
+        ),
+      )
+      return { ctrl: inp, node: field(label, row, help) }
+    }
+
+    const atF = timeCtrl(
+      'at',
+      '확인된 유출등을 안 일시 (KST)',
+      '예: 2026-12-01T15:00',
+      '유출등이 확인된 집단이 없으면 비워 두세요. 한국 시각(UTC+9) 기준입니다.',
+    )
     const subjectsInput = h('input', {
       type: 'text',
       inputmode: 'numeric',
       name: 'subjects',
       value: f.subjects,
-      placeholder: '모르면 비워 두세요 (예: 1500)',
+      placeholder: '모르면 비워 두세요 (예: 1,500)',
       oninput: (e) => {
         f.subjects = e.target.value
       },
@@ -5086,31 +5178,41 @@ function calcView() {
     const uniqueF = triCtrl('unique', '고유식별정보 포함', '주민등록·여권·운전면허·외국인등록번호')
     const cardF = triCtrl('card', '카드·계좌번호 포함', '시행령 제40조① 독립 신고 요건 참고용')
     const externalF = triCtrl('external', '외부 불법접근으로 유출', '처리시스템·취급자 처리용 정보기기 대상')
+
+    const possibleAtF = timeCtrl(
+      'possibleAt',
+      '유출등 가능성을 안 일시 (KST)',
+      '가능성 집단이 없으면 비워 두세요',
+      '확인 집단과 가능성 집단이 함께 있으면 둘 다 입력할 수 있습니다(복합 사고).',
+    )
+    const groundSel = h(
+      'select',
+      {
+        name: 'ground',
+        'aria-label': '법정 가능성 사유 (시행령 제39조의2①)',
+        onchange: (e) => {
+          f.ground = e.target.value
+        },
+      },
+      Object.entries(incidentGroundOptions).map(([v, t]) => h('option', { value: v, selected: v === f.ground }, t)),
+    )
+    const groundF = {
+      ctrl: groundSel,
+      node: field('법정 가능성 사유 (시행령 제39조의2①)', groundSel, '가능성 인지 일시를 적었을 때만 선택합니다. 미입력이면 확인 필요로 표시합니다.'),
+    }
+
     const onlineF = triCtrl(
       'online',
       '정보통신서비스 제공자 해당',
       state.data.profile.facts.onlineService !== undefined ? '조직 상황의 기본값을 불러왔습니다.' : '정보통신망법 침해사고 24시간 신고 판단용',
     )
     const networkF = triCtrl('network', '정보통신망 침해사고 발생', '해킹·악성코드·서비스 거부 등 침해사고 여부')
-
-    const possibleConfirmedRadio = h('input', {
-      type: 'radio',
-      name: 'incident-breach',
-      value: 'confirmed',
-      checked: !f.possible,
-      onchange: () => {
-        f.possible = false
-      },
-    })
-    const possibleSuspectRadio = h('input', {
-      type: 'radio',
-      name: 'incident-breach',
-      value: 'possible',
-      checked: Boolean(f.possible),
-      onchange: () => {
-        f.possible = true
-      },
-    })
+    const networkAtF = timeCtrl(
+      'networkAt',
+      '침해사고를 안 일시 (KST, 선택)',
+      '비워 두면 확인·가능성 중 이른 시각 사용',
+      '유출 인지보다 침해사고 인지가 더 이르거나 다르면 별도로 적으세요.',
+    )
 
     const submitBtn = h('button', { type: 'submit', class: 'primary', 'data-incident-submit': '1' }, '기한·의무 계산')
     const resultWrap = h('div', { class: 'calc-incident-results', 'data-incident-results': '1' })
@@ -5118,13 +5220,25 @@ function calcView() {
     const renderIncidentResult = () => {
       clearCountdown()
       if (calcState.incidentError) {
-        resultWrap.replaceChildren(h('div', { class: 'notice is-bad', role: 'alert' }, calcState.incidentError))
+        const lines = calcState.incidentError
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean)
+        resultWrap.replaceChildren(
+          h(
+            'div',
+            { class: 'notice is-bad', role: 'alert' },
+            lines.length > 1
+              ? h('ul', { class: 'calc-plain-list' }, lines.map((line) => h('li', {}, line)))
+              : lines[0] ?? calcState.incidentError,
+          ),
+        )
         return
       }
       const res = calcState.incidentResult
       if (!res) {
         resultWrap.replaceChildren(
-          h('p', { class: 'notice small muted' }, '인지 시각과 확인된 사실을 입력한 뒤 "기한·의무 계산"을 누르면 통지·신고 대상과 남은 시간을 계산합니다.'),
+          h('p', { class: 'notice small muted' }, '확인된 유출 또는 유출 가능성 인지 시각을 입력한 뒤 "기한·의무 계산"을 누르면 통지·신고 대상과 남은 시간을 계산합니다.'),
         )
         return
       }
@@ -5249,6 +5363,9 @@ function calcView() {
                   { class: 'calc-deadline-meta' },
                   h('span', { class: 'small muted' }, duty.status === 'verify' ? '해당할 경우 일반 기한 (KST)' : '일반 기한 (KST)'),
                   h('strong', { class: 'num calc-deadline-time', 'data-duty-deadline': duty.id }, formatKstDisplay(duty.deadlineKst)),
+                  duty.id === 'networkReport' && res.networkLearnedAtKst
+                    ? h('span', { class: 'small muted num' }, `침해사고 인지 기준: ${formatKstDisplay(res.networkLearnedAtKst)}`)
+                    : null,
                 ),
                 h('span', {
                   class: 'calc-countdown',
@@ -5263,6 +5380,11 @@ function calcView() {
         )
       })
 
+      const metaStamps = []
+      if (res.confirmedLearnedAtKst) metaStamps.push(`확인 인지: ${formatKstDisplay(res.confirmedLearnedAtKst)}`)
+      if (res.possibleLearnedAtKst) metaStamps.push(`가능성 인지: ${formatKstDisplay(res.possibleLearnedAtKst)}`)
+      if (res.networkLearnedAtKst) metaStamps.push(`침해사고 기준: ${formatKstDisplay(res.networkLearnedAtKst)}`)
+
       resultWrap.replaceChildren(
         h(
           'div',
@@ -5270,7 +5392,11 @@ function calcView() {
           h(
             'div',
             { class: 'row between' },
-            h('strong', {}, `유출등 인지 시각: ${formatKstDisplay(res.learnedAtKst)}`),
+            h(
+              'div',
+              { class: 'row calc-meta-stamps' },
+              metaStamps.map((txt) => h('strong', { class: 'num' }, txt)),
+            ),
             h('span', { class: 'muted' }, '기한은 한국 시각(KST) 기준 · 남은 시간은 이 기기 시각으로 오프라인 계산'),
           ),
         ),
@@ -5281,92 +5407,92 @@ function calcView() {
 
     const form = h(
       'form',
-      { class: 'panel calc-incident-form', 'data-incident-form': '1' },
+      { class: 'panel calc-incident-form stack', 'data-incident-form': '1', novalidate: true },
+      h(
+        'p',
+        { class: 'small muted calc-form-intro' },
+        '유출등이 확인된 집단과 가능성만 있는 집단을 나누어 입력합니다. 한 사고에 두 집단이 함께 있으면 모두 입력할 수 있으며, 둘 중 하나 이상은 적어야 합니다.',
+      ),
+      h(
+        'fieldset',
+        { class: 'calc-fieldset' },
+        h('legend', {}, '1. 확인된 유출 집단 (법 제34조① 통지 · ④ 신고)'),
+        h(
+          'div',
+          { class: 'grid' },
+          h('div', { class: 'field-group wide' }, atF.node),
+          field('확인된 정보주체 수 (명)', subjectsInput, '1천 명 이상이면 신고 대상입니다. 쉼표(1,500) 허용, 모르면 비워 두세요.'),
+          sensitiveF.node,
+          uniqueF.node,
+          cardF.node,
+          externalF.node,
+        ),
+      ),
+      h(
+        'fieldset',
+        { class: 'calc-fieldset' },
+        h('legend', {}, '2. 유출등 가능성 집단 (법 제34조② 가능성 통지 · 복합 사고 시 함께 입력)'),
+        h(
+          'div',
+          { class: 'grid' },
+          h('div', { class: 'field-group wide' }, possibleAtF.node),
+          h('div', { class: 'field-group wide' }, groundF.node),
+        ),
+      ),
+      h(
+        'fieldset',
+        { class: 'calc-fieldset' },
+        h('legend', {}, '3. 정보통신망 침해사고 신고 (정보통신망법 제48조의3 · 24시간)'),
+        h(
+          'div',
+          { class: 'grid' },
+          onlineF.node,
+          networkF.node,
+          h('div', { class: 'field-group wide' }, networkAtF.node),
+        ),
+      ),
       h(
         'div',
-        { class: 'grid' },
+        { class: 'row' },
+        submitBtn,
         h(
-          'div',
-          { class: 'field-group' },
-          field(
-            '유출등 또는 가능성을 안 시각 (KST)',
-            h(
-              'div',
-              { class: 'calc-at-row' },
-              atInput,
-              h(
-                'button',
-                {
-                  type: 'button',
-                  class: 'compact',
-                  onclick: () => {
-                    f.at = nowKstLocal()
-                    atInput.value = f.at
-                  },
-                },
-                '현재 시각',
-              ),
-            ),
-            '한국 시각(UTC+9) 기준으로 입력합니다.',
-          ),
-        ),
-        h(
-          'div',
-          { class: 'field-group' },
-          h('span', { class: 'calc-field-label' }, '유출 확인 단계'),
-          h(
-            'div',
-            { class: 'choices', role: 'radiogroup', 'aria-label': '유출 확인 단계' },
-            h('label', {}, possibleConfirmedRadio, '유출등 확인됨'),
-            h('label', {}, possibleSuspectRadio, '유출등 가능성'),
-          ),
-          h('span', { class: 'small muted calc-field-help' }, '대상자 유출이 확정됐으면 확인됨, 정황·가능성 단계면 가능성을 선택합니다.'),
-        ),
-        field('확인된 정보주체 수 (명)', subjectsInput, '1천 명 이상이면 신고 대상입니다. 모르면 비워 두세요.'),
-        sensitiveF.node,
-        uniqueF.node,
-        cardF.node,
-        externalF.node,
-        onlineF.node,
-        networkF.node,
-        h(
-          'div',
-          { class: 'wide row' },
-          submitBtn,
-          h(
-            'button',
-            {
-              type: 'button',
-              class: 'ghost',
-              onclick: () => {
-                calcState.incidentForm = null
-                calcState.incidentResult = null
-                calcState.incidentError = ''
-                calcState.incidentChecked.clear()
-                renderIncidentTab()
-              },
+          'button',
+          {
+            type: 'button',
+            class: 'ghost',
+            onclick: () => {
+              calcState.incidentForm = null
+              calcState.incidentResult = null
+              calcState.incidentError = ''
+              calcState.incidentChecked.clear()
+              renderIncidentTab()
             },
-            '입력 초기화',
-          ),
+          },
+          '입력 초기화',
         ),
       ),
     )
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault()
-      f.at = atInput.value.trim()
-      f.possible = possibleSuspectRadio.checked
+      f.at = atF.ctrl.value.trim()
       f.subjects = subjectsInput.value.trim()
       f.sensitive = sensitiveF.ctrl.value
       f.unique = uniqueF.ctrl.value
       f.card = cardF.ctrl.value
       f.external = externalF.ctrl.value
+      f.possibleAt = possibleAtF.ctrl.value.trim()
+      f.ground = groundF.ctrl.value
       f.online = onlineF.ctrl.value
       f.network = networkF.ctrl.value
+      f.networkAt = networkAtF.ctrl.value.trim()
 
-      const payload = { at: f.at }
-      if (f.possible) payload.possible = true
+      const payload = {}
+      if (f.at !== '') payload.at = f.at
       if (f.subjects !== '') payload.subjects = f.subjects
+      if (f.possibleAt !== '') payload.possibleAt = f.possibleAt
+      if (f.ground !== '') payload.ground = f.ground
+      if (f.networkAt !== '') payload.networkAt = f.networkAt
       for (const key of ['sensitive', 'unique', 'card', 'external', 'online', 'network']) {
         if (f[key] === 'true') payload[key] = true
         else if (f[key] === 'false') payload[key] = false
@@ -5576,8 +5702,25 @@ function calcView() {
 
     const withFines = data.gaps.filter((g) => g.fines.length).length
     const withSurcharges = data.gaps.filter((g) => g.surcharges.length).length
+    const withCriminal = data.gaps.filter((g) => (g.criminal ?? []).length).length
+
+    const renderCriminalItems = (criminal) =>
+      h(
+        'ul',
+        { class: 'calc-plain-list' },
+        criminal.map((s) =>
+          h(
+            'li',
+            {},
+            h('strong', {}, `법 ${s.article}${formatSanctionItem(s.item)} `),
+            s.text.replace(/^\d+(?:의\d+)?\. /, ''),
+            s.lead ? h('span', { class: 'small muted' }, ` (${s.lead})`) : null,
+          ),
+        ),
+      )
 
     const gapCards = data.gaps.map((gap) => {
+      const criminal = gap.criminal ?? []
       const fineSchedule = (row) =>
         row.amountsManwon.length === 1
           ? `차수 공통 ${calcNumFmt.format(row.amountsManwon[0])}만원`
@@ -5586,10 +5729,11 @@ function calcView() {
         row.lawBasis
           ? `시행령 별표 2 제2호${row.label}목 (별표 ${row.basis}, 법 본문 ${row.lawBasis})`
           : `시행령 별표 2 제2호${row.label}목 (법 ${row.basis})`
+      const criminalOnly = !gap.fines.length && !gap.surcharges.length && criminal.length > 0
 
       return h(
         'article',
-        { class: 'panel calc-card', 'data-fine-check': gap.checkId },
+        { class: `panel calc-card${criminalOnly ? ' is-conflict' : ''}`, 'data-fine-check': gap.checkId },
         h(
           'div',
           { class: 'calc-card-head' },
@@ -5600,6 +5744,7 @@ function calcView() {
               'div',
               { class: 'row' },
               tag(`s-${gap.status}`, statusNames[gap.status] ?? gap.status),
+              criminalOnly ? tag('s-gap', '형사처벌 조항') : null,
               h('span', { class: 'mono small muted' }, gap.checkId),
               h('span', { class: 'small muted' }, gap.articles.join(', ')),
             ),
@@ -5645,7 +5790,22 @@ function calcView() {
               ),
             )
           : null,
-        !gap.fines.length && !gap.surcharges.length
+        criminalOnly
+          ? h(
+              'div',
+              { class: 'calc-subsec', 'data-fine-criminal': gap.checkId },
+              h('p', { class: 'small calc-conflict-note' }, '과태료·과징금 기준은 없고 형사처벌 조항이 있습니다.'),
+              renderCriminalItems(criminal),
+            )
+          : criminal.length
+            ? h(
+                'div',
+                { class: 'calc-subsec', 'data-fine-criminal': gap.checkId },
+                h('h4', { class: 'calc-subhead' }, `함께 연결된 형사처벌(벌칙) 조항 (${criminal.length}건)`),
+                renderCriminalItems(criminal),
+              )
+            : null,
+        !gap.fines.length && !gap.surcharges.length && !criminal.length
           ? h('p', { class: 'small muted' }, '연결된 과태료·과징금 기준을 확인할 수 없습니다.')
           : null,
       )
@@ -5692,7 +5852,7 @@ function calcView() {
       h(
         'div',
         { class: 'notice small' },
-        `해당 법적 의무 점검 ${data.gaps.length}건 중 과태료 후보 연결 ${withFines}건, 과징금 요건 연결 ${withSurcharges}건입니다.`,
+        `해당 법적 의무 점검 ${data.gaps.length}건 중 과태료 후보 연결 ${withFines}건, 과징금 요건 연결 ${withSurcharges}건${withCriminal ? `, 형사처벌 조항 연결 ${withCriminal}건` : ''}입니다.`,
       ),
       ...gapCards,
       withSurcharges ? surchargePanel : h('details', { class: 'panel' }, h('summary', { class: 'disclosure-head' }, h('strong', {}, '과징금 상한 참고 보기')), surchargePanel),
@@ -5701,23 +5861,28 @@ function calcView() {
 
   // ---- 4. 일정 (calendar) ----
   const renderCalendarTab = (data) => {
-    const icsLink = h(
-      'a',
+    const icsBtn = h(
+      'button',
       {
-        href: '/api/calc/calendar.ics',
-        download: 'openprivacy-calendar.ics',
-        class: `btn-link primary${data.events.length ? '' : ' is-disabled'}`,
+        type: 'button',
+        class: 'primary',
+        disabled: !data.events.length,
         'data-ics-download': '1',
-        'aria-disabled': data.events.length ? undefined : 'true',
-        onclick: (e) => {
-          e.preventDefault()
+        onclick: async () => {
           if (!data.events.length) return fail(new Error('내보낼 일정이 없습니다.'))
-          downloadIcs()
+          icsBtn.disabled = true
+          icsBtn.setAttribute('aria-busy', 'true')
+          try {
+            await downloadIcs()
+          } finally {
+            icsBtn.disabled = !data.events.length
+            icsBtn.removeAttribute('aria-busy')
+          }
         },
       },
       'ICS 내려받기',
     )
-    renderPanelHead(calcTabs.find((t) => t.id === 'calendar'), icsLink)
+    renderPanelHead(calcTabs.find((t) => t.id === 'calendar'), icsBtn)
 
     const counts = { all: data.events.length, periodic: 0, evidence: 0, reconfirm: 0, watch: 0 }
     for (const ev of data.events) counts[ev.kind] = (counts[ev.kind] ?? 0) + 1
@@ -5725,44 +5890,116 @@ function calcView() {
     const kinds = [
       ['all', `전체 (${counts.all})`],
       ['periodic', `정기 의무 (${counts.periodic})`],
-      ['evidence', `증적 만료 (${counts.evidence})`],
+      ['evidence', `증적 만료·확인 (${counts.evidence})`],
       ['reconfirm', `답변 재확인 (${counts.reconfirm})`],
       ['watch', `법령 시행·주시 (${counts.watch})`],
     ]
+
+    const isCalendarUrgent = (ev) =>
+      Boolean(
+        ev.overdue &&
+          (ev.title.startsWith('이행 확인 필요 ·') || ev.title.startsWith('증적 파일 확인 필요 ·')),
+      )
 
     const listWrap = h('div', { class: 'stack' })
     const chipBtns = new Map()
 
     const renderList = () => {
       for (const [k, btn] of chipBtns) btn.setAttribute('aria-pressed', calcState.calendarKind === k ? 'true' : 'false')
-      const filtered =
+      const rawFiltered =
         calcState.calendarKind === 'all' ? data.events : data.events.filter((ev) => ev.kind === calcState.calendarKind)
-      const statusBadge = (ev) => {
+      const urgentItems = rawFiltered.filter(isCalendarUrgent)
+      const normalItems = rawFiltered.filter((ev) => !isCalendarUrgent(ev))
+      const filtered = [...urgentItems, ...normalItems]
+
+      const statusBadge = (ev, urgent) => {
+        if (urgent) return tag('s-gap', '즉시 확인 필요')
         if (ev.overdue) return ev.kind === 'watch' ? tag('s-na', '경과') : tag('s-gap', '기한 지남')
         if (ev.date === data.asOf) return tag('s-verify', '오늘')
         return tag('s-met', '예정')
       }
-      const kindBadge = (kind) =>
-        tag(kind === 'watch' ? 's-upcoming' : kind === 'evidence' ? 's-noEvidence' : 's-required', calendarKindNames[kind] ?? kind)
+      const kindBadge = (ev, urgent) => {
+        if (urgent && ev.title.startsWith('증적 파일 확인 필요 ·')) return tag('s-gap', '증적 파일 확인')
+        if (urgent && ev.title.startsWith('이행 확인 필요 ·')) return tag('s-gap', '이행 확인')
+        return tag(ev.kind === 'watch' ? 's-upcoming' : ev.kind === 'evidence' ? 's-noEvidence' : 's-required', calendarKindNames[ev.kind] ?? ev.kind)
+      }
 
-      listWrap.replaceChildren(
-        filtered.length
-          ? h(
-              'section',
-              { class: 'panel panel-tight' },
-              table(
-                ['날짜', '구분', '상태', '일정', '근거'],
-                filtered.map((ev) => [
-                  h('span', { class: 'num check-date' }, ev.date),
-                  kindBadge(ev.kind),
-                  statusBadge(ev),
-                  ev.title,
-                  h('span', { class: 'small muted' }, ev.basis),
-                ]),
+      const urgentBanner = (() => {
+        if (!urgentItems.length) return null
+        const pCount = urgentItems.filter((ev) => ev.title.startsWith('이행 확인 필요 ·')).length
+        const eCount = urgentItems.filter((ev) => ev.title.startsWith('증적 파일 확인 필요 ·')).length
+        const parts = []
+        if (pCount) parts.push(`이행 확인 필요 ${pCount}건`)
+        if (eCount) parts.push(`증적 파일 확인 필요 ${eCount}건`)
+        return h(
+          'div',
+          { class: 'notice is-bad small', role: 'alert', 'data-calendar-urgent-banner': '1' },
+          h('strong', {}, `오늘 즉시 확인이 필요한 항목 ${urgentItems.length}건`),
+          ` (${parts.join(' · ')}) — 일정표 맨 위에 표시했습니다. 이행 완료 또는 증적 복구 후 다시 계산하세요.`,
+        )
+      })()
+
+      const tableEl = filtered.length
+        ? h(
+            'section',
+            { class: 'panel panel-tight' },
+            h(
+              'div',
+              { class: 'scroll' },
+              h(
+                'table',
+                {},
+                h(
+                  'thead',
+                  {},
+                  h(
+                    'tr',
+                    {},
+                    ['날짜', '구분', '상태', '일정', '근거', ''].map((head) => h('th', { scope: 'col' }, head)),
+                  ),
+                ),
+                h(
+                  'tbody',
+                  {},
+                  filtered.map((ev) => {
+                    const urgent = isCalendarUrgent(ev)
+                    const actionBtn =
+                      ev.kind === 'periodic' || ev.kind === 'reconfirm'
+                        ? h('button', { type: 'button', class: 'compact', onclick: () => jumpToCheck(ev.id) }, '점검 보기')
+                        : ev.kind === 'evidence'
+                          ? h('button', { type: 'button', class: 'compact', onclick: () => go('evidence') }, '증적 보기')
+                          : ''
+                    return h(
+                      'tr',
+                      {
+                        class: urgent ? 'calc-row-urgent' : '',
+                        'data-calendar-urgent': urgent ? 'true' : 'false',
+                        'data-calendar-id': ev.id,
+                      },
+                      h(
+                        'td',
+                        {},
+                        h(
+                          'div',
+                          { class: 'calc-date-cell' },
+                          h('span', { class: 'num check-date' }, ev.date),
+                          urgent && ev.date === data.asOf ? tag('s-gap', '오늘') : null,
+                        ),
+                      ),
+                      h('td', {}, kindBadge(ev, urgent)),
+                      h('td', {}, statusBadge(ev, urgent)),
+                      h('td', { class: 'calc-cal-title-cell' }, urgent ? h('strong', {}, ev.title) : ev.title),
+                      h('td', { class: 'calc-cal-basis-cell' }, h('span', { class: urgent ? 'small' : 'small muted' }, ev.basis)),
+                      h('td', { class: 'calc-action-cell' }, actionBtn),
+                    )
+                  }),
+                ),
               ),
-            )
-          : h('p', { class: 'notice' }, '표시할 일정이 없습니다.'),
-      )
+            ),
+          )
+        : h('p', { class: 'notice' }, '표시할 일정이 없습니다.')
+
+      listWrap.replaceChildren(...[urgentBanner, tableEl].filter(Boolean))
     }
 
     const filterRow = h(
@@ -5835,14 +6072,16 @@ function calcView() {
         h(
           'ul',
           { class: 'calc-change-list', role: 'list' },
-          point.changes.map((ch) =>
-            h(
+          point.changes.map((ch) => {
+            const aspectMeta = thresholdAspectMeta[ch.aspect]
+            return h(
               'li',
-              { class: 'calc-change-item' },
+              { class: 'calc-change-item', 'data-threshold-aspect': ch.aspect ?? 'applies' },
               h(
                 'div',
                 { class: 'row' },
-                tag(ch.kind === 'obligation' ? 's-required' : 's-noEvidence', ch.kind === 'obligation' ? '의무' : '점검'),
+                tag(ch.kind === 'obligation' ? 's-required' : 's-na', ch.kind === 'obligation' ? '의무' : '점검'),
+                aspectMeta ? tag(aspectMeta.cls, aspectMeta.text) : null,
                 h('span', {}, ch.title),
               ),
               h(
@@ -5856,8 +6095,8 @@ function calcView() {
                   ? h('button', { type: 'button', class: 'compact ghost', onclick: () => jumpToCheck(ch.id) }, '점검 보기')
                   : null,
               ),
-            ),
-          ),
+            )
+          }),
         ),
       )
     }
@@ -5944,47 +6183,96 @@ function calcView() {
       return
     }
 
-    const sorted = [...suggestions].sort((a, b) => Number(b.disagrees) - Number(a.disagrees))
-    const disagreeCount = sorted.filter((s) => s.disagrees).length
+    const rank = (s) => (s.action === 'apply' ? (s.disagrees ? 0 : 1) : 2)
+    const sorted = [...suggestions].sort((a, b) => rank(a) - rank(b))
+    const applyList = sorted.filter((s) => s.action === 'apply')
+    const infoList = sorted.filter((s) => s.action !== 'apply')
+    const disagreeCount = applyList.filter((s) => s.disagrees).length
 
-    const summary = h(
-      'div',
-      { class: `notice small${disagreeCount ? ' is-bad' : ''}` },
-      disagreeCount
-        ? `총 ${sorted.length}건의 제안 중 기존 답변과 다른 항목이 ${disagreeCount}건 있습니다. 내용을 확인한 뒤 필요한 항목만 "이 답 적용"을 누르세요.`
-        : `총 ${sorted.length}건의 제안이 있습니다. "이 답 적용"을 누르기 전에는 기존 답변을 덮어쓰지 않습니다.`,
-    )
+    const summaryText = disagreeCount
+      ? `적용 가능 제안 ${applyList.length}건(기존 답변과 다름 ${disagreeCount}건), 참고 항목 ${infoList.length}건이 있습니다. 내용을 확인한 뒤 필요한 항목만 "이 답 적용"을 누르세요.`
+      : applyList.length
+        ? `적용 가능 제안 ${applyList.length}건, 참고 항목 ${infoList.length}건이 있습니다. "이 답 적용"을 누르기 전에는 기존 답변을 덮어쓰지 않습니다.`
+        : `새로 적용할 제안은 없으며 참고 항목 ${infoList.length}건이 있습니다. 기존 답변을 덮어쓰지 않습니다.`
+
+    const summary = h('div', { class: `notice small${disagreeCount ? ' is-bad' : ''}` }, summaryText)
 
     const cards = sorted.map((s) => {
-      const alreadyApplied = s.current === s.suggested
-      const isSupplement = s.suggested === 'partial' && s.current === 'yes'
+      const isApply = s.action === 'apply'
+      const isSupplement = !isApply && s.suggested === 'partial' && s.current === 'yes'
+      const alreadySame = !isApply && s.current !== undefined && s.current === s.suggested
       const sugTagCls = s.suggested === 'yes' ? 's-met' : s.suggested === 'no' ? 's-gap' : 's-partial'
-      const applyBtn = h(
-        'button',
-        {
-          type: 'button',
-          class: alreadyApplied ? 'compact' : 'compact primary',
-          disabled: alreadyApplied,
-          'data-apply-suggest': s.checkId,
-          onclick: () => {
-            applyBtn.disabled = true
-            applyBtn.setAttribute('aria-busy', 'true')
-            const base = stripReconfirm(state.data.answers)
-            const prev = base[s.checkId] ?? { note: '', owner: '', due: '' }
-            const next = { ...prev, value: s.suggested }
-            save('answers', { ...base, [s.checkId]: next }, false, () => {
-              if (mounted && pending === 0) loadActiveTab({ force: true })
-            })
+
+      let actionsNode = null
+      if (isApply) {
+        const applyBtn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'compact primary',
+            'data-apply-suggest': s.checkId,
+            onclick: () => {
+              applyBtn.disabled = true
+              applyBtn.setAttribute('aria-busy', 'true')
+              const base = stripReconfirm(state.data.answers)
+              const prev = base[s.checkId] ?? { note: '', owner: '', due: '' }
+              const next = { ...prev, value: s.suggested }
+              save('answers', { ...base, [s.checkId]: next }, false, () => {
+                if (mounted && pending === 0) loadActiveTab({ force: true })
+              })
+            },
           },
-        },
-        alreadyApplied ? '적용됨' : '이 답 적용',
-      )
+          '이 답 적용',
+        )
+        actionsNode = h(
+          'div',
+          { class: 'row calc-card-actions' },
+          applyBtn,
+          h('button', { type: 'button', class: 'compact', onclick: () => jumpToCheck(s.checkId) }, '점검 보기'),
+        )
+      }
+
+      const tags = isApply
+        ? [
+            tag(sugTagCls, `제안: ${formatAnswerValue(s.suggested)}`),
+            s.disagrees ? tag('s-conflict', '기존 답변과 다름') : null,
+            h('span', { class: 'mono small muted' }, s.checkId),
+          ]
+        : [
+            tag('s-noEvidence', '참고'),
+            isSupplement
+              ? tag('s-met', '기존 ‘예’의 보충 근거')
+              : alreadySame
+                ? tag('s-met', '적용됨')
+                : s.current !== undefined
+                  ? tag('s-na', `기존 ‘${formatAnswerValue(s.current)}’ 유지`)
+                  : null,
+            h('span', { class: 'mono small muted' }, s.checkId),
+          ]
+
+      const compareLine = isApply
+        ? h(
+            'div',
+            { class: 'calc-compare-line small' },
+            h('span', { class: 'muted' }, '현재 답변: '),
+            h('strong', {}, formatAnswerValue(s.current)),
+            h('span', { class: 'muted' }, ' → 제안: '),
+            h('strong', {}, formatAnswerValue(s.suggested)),
+          )
+        : h(
+            'div',
+            { class: 'calc-compare-line small' },
+            h('span', { class: 'muted' }, '현재 답변: '),
+            h('strong', {}, formatAnswerValue(s.current)),
+            h('span', { class: 'muted' }, ` 유지 (자료상 ${formatAnswerValue(s.suggested)} · 자동 덮어쓰기 안 함)`),
+          )
 
       return h(
         'article',
         {
-          class: `panel calc-card${s.disagrees ? ' is-conflict' : ''}`,
+          class: `panel calc-card${s.disagrees ? ' is-conflict' : !isApply ? ' is-info' : ''}`,
           'data-suggest-check': s.checkId,
+          'data-suggest-action': s.action ?? 'info',
           'data-suggest-disagrees': s.disagrees ? 'true' : 'false',
         },
         h(
@@ -5993,32 +6281,12 @@ function calcView() {
           h(
             'div',
             { class: 'calc-card-title-wrap' },
-            h(
-              'div',
-              { class: 'row' },
-              tag(sugTagCls, `제안: ${formatAnswerValue(s.suggested)}`),
-              s.disagrees ? tag('s-conflict', '기존 답변과 다름') : null,
-              isSupplement ? tag('s-noEvidence', '기존 ‘예’의 보충 근거') : null,
-              alreadyApplied ? tag('s-met', '적용됨') : null,
-              h('span', { class: 'mono small muted' }, s.checkId),
-            ),
+            h('div', { class: 'row' }, ...tags),
             h('h3', {}, s.need),
           ),
-          h(
-            'div',
-            { class: 'row calc-card-actions' },
-            applyBtn,
-            h('button', { type: 'button', class: 'compact', onclick: () => jumpToCheck(s.checkId) }, '점검 보기'),
-          ),
+          actionsNode,
         ),
-        h(
-          'div',
-          { class: 'calc-compare-line small' },
-          h('span', { class: 'muted' }, '현재 답변: '),
-          h('strong', {}, formatAnswerValue(s.current)),
-          h('span', { class: 'muted' }, ' → 제안: '),
-          h('strong', {}, formatAnswerValue(s.suggested)),
-        ),
+        compareLine,
         h('p', { class: 'calc-card-reason' }, s.reason),
         h(
           'div',
@@ -6150,6 +6418,19 @@ function calcView() {
 
     const scoreTag = (n) => h('span', { class: `risk-score ${n >= 15 ? 'risk-hi' : n >= 9 ? 'risk-mid' : 'risk-lo'}` }, n)
 
+    const flowSystemOptions = []
+    const seenSystems = new Set()
+    for (const flow of state.data.flows ?? []) {
+      for (const sys of String(flow.systems ?? '')
+        .split(/[,;\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean)) {
+        if (seenSystems.has(sys)) continue
+        seenSystems.add(sys)
+        flowSystemOptions.push({ value: sys, label: `${sys} (${flow.id} · ${flow.name})` })
+      }
+    }
+
     const guide = h(
       'details',
       { class: 'panel' },
@@ -6159,12 +6440,47 @@ function calcView() {
         { class: 'calc-plain-list small muted' },
         h('li', {}, '점수는 조직 내부의 우선순위 추정치이며, 확인된 값만 가산하므로 미입력 항목에 따라 달라질 수 있습니다.'),
         h('li', {}, '가능성: 증적 부족 1점, 부분 충족 2점, 부족·답변 불일치 3점에서 시작 + 기술 점검 실패(+1) + 인터넷 공개 서버 운영(+1).'),
-        h('li', {}, '영향: 1점에서 시작 + 정보주체 1만 명 이상(+1)·10만 명 이상(총 +2) + 민감·고유식별정보 처리(+1) + 연결 제재 조문(+1).'),
+        h('li', {}, '영향: 1점에서 시작 + 정보주체 1만 명 이상(+1)·10만 명 이상(총 +2) + 민감·고유식별정보 처리(+1) + 연결 제재 조문(+1) + 심각도 높음(+1), 최대 5점.'),
+        h('li', {}, '처리 흐름 시스템이나 기술 점검 실패 대상으로 자산을 특정하지 못하면 “자산 확인 필요(영역: …)”로 표시합니다. 등록 전에 실제 자산명으로 수정하거나 처리 흐름 시스템을 고르세요.'),
       ),
     )
 
     const cards = suggestions.map((r) => {
       const score = r.likelihood * r.impact
+      const needsAsset = String(r.asset ?? '').startsWith('자산 확인 필요')
+      const headingEl = h('h3', {}, r.asset)
+      const assetErrEl = h('p', { class: 'small calc-conflict-note', role: 'alert', hidden: true })
+      const assetInput = h('input', {
+        type: 'text',
+        value: r.asset,
+        'data-risk-asset': r.check,
+        'aria-label': `${r.check} 등록할 자산`,
+        placeholder: '실제 자산명 또는 시스템을 입력하세요',
+        oninput: (e) => {
+          const val = e.target.value.trim()
+          headingEl.textContent = val || r.asset
+          if (val) assetErrEl.hidden = true
+        },
+      })
+      const systemSelect = flowSystemOptions.length
+        ? h(
+            'select',
+            {
+              'data-risk-system': r.check,
+              'aria-label': `${r.check} 처리 흐름 시스템 선택`,
+              onchange: (e) => {
+                const picked = e.target.value
+                if (!picked) return
+                assetInput.value = picked
+                headingEl.textContent = picked
+                assetErrEl.hidden = true
+              },
+            },
+            h('option', { value: '' }, '처리 흐름 시스템에서 채우기…'),
+            ...flowSystemOptions.map((opt) => h('option', { value: opt.value }, opt.label)),
+          )
+        : null
+
       const addBtn = h(
         'button',
         {
@@ -6172,6 +6488,13 @@ function calcView() {
           class: 'compact primary',
           'data-add-risk': r.check,
           onclick: () => {
+            const chosenAsset = assetInput.value.trim()
+            if (!chosenAsset) {
+              assetErrEl.textContent = '등록할 자산명을 입력한 뒤 위험대장에 추가하세요.'
+              assetErrEl.hidden = false
+              assetInput.focus()
+              return
+            }
             const existingChecks = new Set(state.data.risks.map((x) => x.check))
             if (existingChecks.has(r.check)) return loadActiveTab({ force: true })
             addBtn.disabled = true
@@ -6181,7 +6504,7 @@ function calcView() {
             for (let suffix = 2; existingIds.has(id); suffix++) id = `${r.id}-${suffix}`
             const entry = {
               id,
-              asset: r.asset,
+              asset: chosenAsset,
               threat: r.threat,
               likelihood: r.likelihood,
               impact: r.impact,
@@ -6206,7 +6529,11 @@ function calcView() {
 
       return h(
         'article',
-        { class: 'panel calc-card', 'data-risk-check': r.check },
+        {
+          class: `panel calc-card${needsAsset ? ' is-warn' : ''}`,
+          'data-risk-check': r.check,
+          'data-risk-needs-asset': needsAsset ? 'true' : 'false',
+        },
         h(
           'div',
           { class: 'calc-card-head' },
@@ -6217,10 +6544,11 @@ function calcView() {
               'div',
               { class: 'row' },
               scoreTag(score),
+              needsAsset ? tag('s-verify', '자산 확인 필요') : null,
               h('span', { class: 'small muted num' }, `가능성 ${r.likelihood} × 영향 ${r.impact} · 처리: 감소`),
               h('span', { class: 'mono small muted' }, r.check),
             ),
-            h('h3', {}, r.asset),
+            headingEl,
           ),
           h(
             'div',
@@ -6228,6 +6556,20 @@ function calcView() {
             addBtn,
             h('button', { type: 'button', class: 'compact', onclick: () => jumpToCheck(r.check) }, '점검 보기'),
           ),
+        ),
+        h(
+          'div',
+          { class: `calc-risk-asset${needsAsset ? ' is-needs-asset' : ''}` },
+          h(
+            'div',
+            { class: 'calc-risk-asset-controls' },
+            field('등록할 자산', assetInput),
+            systemSelect ? field('처리 흐름 시스템 선택', systemSelect) : null,
+          ),
+          needsAsset
+            ? h('p', { class: 'small muted calc-risk-asset-help' }, '자동으로 자산을 특정하지 못했습니다. 위에서 처리 흐름 시스템을 고르거나 실제 자산명을 직접 수정한 뒤 추가하세요.')
+            : null,
+          assetErrEl,
         ),
         h('p', { class: 'calc-card-reason' }, r.threat),
         planSteps.length
@@ -6245,11 +6587,17 @@ function calcView() {
   }
 
   // ---- 9. 보유기간 (retention) ----
-  const renderRetentionTab = (results) => {
+  const renderRetentionTab = (data) => {
     renderPanelHead(
       calcTabs.find((t) => t.id === 'retention'),
       h('button', { type: 'button', class: 'compact', onclick: () => go('flows') }, '처리 흐름 편집'),
     )
+
+    const rows = Array.isArray(data?.rows) ? data.rows : []
+    const bases = Array.isArray(data?.bases) ? data.bases : []
+    const suggestions = Array.isArray(data?.suggestions) ? data.suggestions : []
+
+    const hasChosenBases = [...calcState.retentionBases.values()].some((set) => set.size > 0)
 
     const dateInput = h('input', {
       type: 'date',
@@ -6265,7 +6613,7 @@ function calcView() {
     const barEl = h(
       'section',
       { class: 'panel calc-retention-bar' },
-      field('기준 사건 날짜 (회원 탈퇴·계약 종료·수집일 등)', dateInput, '날짜를 입력하면 처리 흐름별 파기 예정일을 계산합니다.'),
+      field('기준 사건 날짜 (회원 탈퇴·계약 종료·수집일 등)', dateInput, '날짜를 입력하면 처리 흐름과 국외 이전 건의 파기 예정일을 계산합니다.'),
       h(
         'div',
         { class: 'row' },
@@ -6297,52 +6645,321 @@ function calcView() {
               '날짜 지우기',
             )
           : null,
+        hasChosenBases
+          ? h(
+              'button',
+              {
+                type: 'button',
+                class: 'compact ghost',
+                onclick: () => {
+                  calcState.retentionBases.clear()
+                  loadActiveTab({ force: true })
+                },
+              },
+              '선택 근거 초기화',
+            )
+          : null,
       ),
     )
 
     const legalNote = h(
       'p',
       { class: 'notice small muted' },
-      '예정일은 처리 흐름에 입력한 보유기간으로 계산합니다. 개인정보 보호법 제21조제1항은 불필요해진 개인정보를 지체 없이 파기하도록 하며, 다른 법령에 따라 보존할 때에는 같은 조 제3항에 따라 분리하여 저장·관리해야 합니다.',
+      '예정일은 처리 흐름과 국외 이전 건에 입력한 보유기간으로 계산합니다. 개인정보 보호법 제21조제1항은 불필요해진 개인정보를 지체 없이 파기하도록 하며, 다른 법령에 따라 보존할 때에는 같은 조 제3항에 따라 분리하여 저장·관리해야 합니다.',
     )
 
+    const indefiniteRows = rows.filter((r) => r.period?.kind === 'indefinite')
+    const indefiniteBanner = indefiniteRows.length
+      ? h(
+          'div',
+          { class: 'notice is-bad small', role: 'alert', 'data-retention-indefinite-banner': '1' },
+          h('strong', {}, `영구·무기한 보유 문구 ${indefiniteRows.length}건 주의`),
+          ' — 개인정보 보호법 제21조제1항에 어긋날 수 있습니다. 다른 법령에 따른 보존 근거와 기간을 확인해 보유기간을 구체적으로 적으세요.',
+        )
+      : null
+
     const describePeriod = (period) => {
-      if (period.kind === 'until') return `${period.event} 시까지`
-      if (period.kind === 'duration') return `${period.event ? `${period.event} 후 ` : ''}${formatMonthsSpan(period.months)}`
-      return tag('s-verify', '자동 해석 불가')
+      if (period.kind === 'indefinite') {
+        return h('div', { class: 'stack' }, tag('s-gap', '영구·무기한 보유 경고'))
+      }
+      if (period.kind === 'unknown') {
+        return tag('s-verify', '자동 해석 불가')
+      }
+      const noteEl = period.note
+        ? h('span', { class: 'small muted' }, `주석: ${period.note} (해당 법령 적용 여부·조문 확인)`)
+        : null
+      if (period.kind === 'either') {
+        return h(
+          'div',
+          { class: 'stack' },
+          h(
+            'div',
+            { class: 'row' },
+            tag('s-verify', '복수 기준'),
+            h('span', {}, `${formatFixedRetentionPeriod(period.options[0])} 또는 ${formatFixedRetentionPeriod(period.options[1])}`),
+          ),
+          noteEl,
+        )
+      }
+      return h('div', { class: 'stack' }, h('span', {}, formatFixedRetentionPeriod(period)), noteEl)
     }
 
     const describeEvent = (period) => {
-      if (period.kind === 'unknown') return '확인 필요'
-      return period.event ?? '입력한 기준일 (사건명 미기재)'
+      if (period.kind === 'unknown' || period.kind === 'indefinite') return '확인 필요'
+      const name = (p) => p.event ?? '입력한 기준일 (사건명 미기재)'
+      return period.kind === 'either' ? period.options.map(name).join(' / ') : name(period)
     }
 
-    const describeSchedule = (sched) => {
+    const describeSchedule = (sched, period) => {
       if (sched.kind === 'dated') {
         const overdue = sched.date < state.today
-        return tag(overdue ? 's-gap' : 's-met', overdue ? `${sched.date} (예정일 지남)` : sched.date)
+        const within = period.kind === 'duration' && period.within
+        return h(
+          'div',
+          { class: 'stack' },
+          tag(overdue ? 's-gap' : 's-met', overdue ? `${sched.date} (예정일 지남)` : sched.date),
+          within ? h('span', { class: 'small muted' }, '상한만 정한 문구이므로 늦어도 이 날까지 파기') : null,
+        )
       }
+      if (sched.kind === 'range') {
+        const earlyOver = sched.earliest < state.today
+        const lateOver = sched.latest < state.today
+        return h(
+          'div',
+          { class: 'stack', 'data-retention-range': '1' },
+          h(
+            'div',
+            { class: 'row' },
+            tag(earlyOver ? 's-gap' : 's-verify', `먼저 도래: ${sched.earliest}`),
+            tag(lateOver ? 's-gap' : 's-met', `늦게 도래: ${sched.latest}`),
+          ),
+          h(
+            'span',
+            { class: 'small muted' },
+            '두 기준 중 어느 쪽에 맞춰 파기하는지 처리방침에 정하세요 (같은 기준일에서 계산).',
+          ),
+        )
+      }
+      if (period.kind === 'indefinite') return tag('s-gap', '법령상 보존 근거 확인 필요')
       return h('span', { class: 'small muted' }, sched.reason)
     }
 
-    const content = results.length
-      ? h(
-          'section',
-          { class: 'panel panel-tight' },
-          table(
-            ['처리 흐름', '입력 보유기간', '해석', '기준 사건', '파기 예정일'],
-            results.map(({ flow, period, schedule }) => [
-              h('div', {}, h('strong', {}, flow.name), ' ', h('span', { class: 'mono small muted' }, flow.id)),
-              flow.retention || h('span', { class: 'muted' }, '미입력'),
-              describePeriod(period),
-              describeEvent(period),
-              describeSchedule(schedule),
-            ]),
-          ),
-        )
-      : h('p', { class: 'notice' }, '등록된 처리 흐름이 없습니다.')
+    const comparisonMeta = {
+      longer: { cls: 's-verify', label: '법정 기간보다 김', text: '입력 기간이 더 깁니다. 추가 보유 근거를 확인하세요.' },
+      shorter: { cls: 's-gap', label: '법정 기간보다 짧음', text: '입력 기간이 더 짧습니다. 파기 전에 보존 의무를 확인하세요.' },
+      equal: { cls: 's-met', label: '법정 기간과 일치', text: '입력 기간과 같습니다.' },
+      unknown: { cls: 's-na', label: '직접 비교 불가', text: '기간의 길이를 비교하려면 기산점과 보유기간을 확인하세요.' },
+    }
 
-    panelBodyEl.replaceChildren(barEl, legalNote, content)
+    const renderComparisons = (flowId, comparisons) => {
+      if (!comparisons?.length) return null
+      return h(
+        'div',
+        { class: 'calc-ret-comparisons', 'data-retention-comparisons': flowId },
+        h('h4', { class: 'calc-subhead' }, `법정 보존 근거 비교 (${comparisons.length}건)`),
+        h(
+          'ul',
+          { class: 'calc-ret-comp-list', role: 'list' },
+          comparisons.map((c) => {
+            if (c.kind === 'missing') {
+              return h('li', { class: 'calc-ret-comp-item' }, tag('s-verify', '근거 없음'), h('span', {}, `목록에 없는 근거입니다 (${c.id}).`))
+            }
+            const b = c.basis
+            const span = `${formatRetentionSpan(b.months)}${b.minimum ? ' 이상' : ''}`
+            const isMinLonger = b.minimum && c.kind === 'longer'
+            const meta = isMinLonger
+              ? { cls: 's-met', label: '최소기간 이상', text: '입력 기간이 법정 최소기간보다 깁니다. 이 조항은 상한을 정하지 않습니다.' }
+              : comparisonMeta[c.kind] ?? comparisonMeta.unknown
+            const citationNode = /^https?:\/\//.test(b.url ?? '')
+              ? h('a', { href: b.url, target: '_blank', rel: 'noreferrer' }, b.citation)
+              : h('span', {}, b.citation)
+
+            return h(
+              'li',
+              { class: 'calc-ret-comp-item', 'data-comparison-basis': b.id, 'data-comparison-kind': c.kind },
+              h(
+                'div',
+                { class: 'row' },
+                tag(meta.cls, meta.label),
+                h('strong', {}, b.record),
+                h('span', { class: 'small muted num' }, span),
+              ),
+              h('p', { class: 'small calc-ret-comp-msg' }, meta.text),
+              h('div', { class: 'small muted' }, `${b.scope} 적용 여부와 현행 조문을 확인하세요. `, citationNode),
+            )
+          }),
+        ),
+      )
+    }
+
+    const rowsByFlow = new Map()
+    for (const row of rows) {
+      const list = rowsByFlow.get(row.flow.id) ?? []
+      list.push(row)
+      rowsByFlow.set(row.flow.id, list)
+    }
+    const sugByFlow = new Map(suggestions.map((s) => [s.flowId, s]))
+    const orderedFlowIds = [...new Set([...suggestions.map((s) => s.flowId), ...rowsByFlow.keys()])]
+
+    const flowCards = orderedFlowIds.map((flowId) => {
+      const flowRows = rowsByFlow.get(flowId) ?? []
+      const sug = sugByFlow.get(flowId)
+      const flowName = sug?.name ?? flowRows[0]?.flow.name ?? flowId
+      const transferCount = flowRows.filter((r) => r.target?.kind === 'transfer').length
+      const hasIndefinite = flowRows.some((r) => r.period?.kind === 'indefinite')
+      const candMap = new Map((sug?.candidates ?? []).map((c) => [c.id, c.reason]))
+      const chosenSet = calcState.retentionBases.get(flowId) ?? new Set()
+      const orderedBases = [...bases].sort((a, b) => Number(candMap.has(b.id)) - Number(candMap.has(a.id)))
+
+      const rowBlocks = flowRows.map((row) => {
+        const isTransfer = row.target?.kind === 'transfer'
+        const isIndefinite = row.period?.kind === 'indefinite'
+        const targetHeader = isTransfer
+          ? h(
+              'div',
+              { class: 'row calc-ret-row-head' },
+              tag('s-noEvidence', '국외 이전'),
+              h('strong', {}, row.target.recipient || '받는 자 미입력'),
+              row.target.country ? h('span', { class: 'small muted' }, `(${row.target.country})`) : null,
+            )
+          : h('div', { class: 'row calc-ret-row-head' }, tag('s-required', '처리 흐름'))
+
+        return h(
+          'div',
+          {
+            class: `calc-ret-row${isIndefinite ? ' is-indefinite' : ''}${isTransfer ? ' is-transfer' : ''}`,
+            'data-retention-row': flowId,
+            'data-retention-target': isTransfer ? 'transfer' : 'flow',
+          },
+          targetHeader,
+          h(
+            'div',
+            { class: 'calc-ret-grid' },
+            h(
+              'div',
+              { class: 'calc-ret-cell' },
+              h('span', { class: 'calc-ret-label small muted' }, '입력 보유기간'),
+              h('div', {}, row.flow.retention || h('span', { class: 'muted' }, '미입력')),
+            ),
+            h(
+              'div',
+              { class: 'calc-ret-cell' },
+              h('span', { class: 'calc-ret-label small muted' }, '해석'),
+              describePeriod(row.period),
+            ),
+            h(
+              'div',
+              { class: 'calc-ret-cell' },
+              h('span', { class: 'calc-ret-label small muted' }, '기준 사건'),
+              h('div', {}, describeEvent(row.period)),
+            ),
+            h(
+              'div',
+              { class: 'calc-ret-cell' },
+              h('span', { class: 'calc-ret-label small muted' }, '파기 예정일'),
+              describeSchedule(row.schedule, row.period),
+            ),
+          ),
+          isIndefinite
+            ? h(
+                'div',
+                { class: 'calc-conflict-note small', role: 'alert', 'data-retention-indefinite': flowId },
+                h('strong', {}, '영구·무기한 보유 경고: '),
+                row.schedule.reason,
+              )
+            : null,
+          renderComparisons(flowId, row.comparisons),
+        )
+      })
+
+      const basisChooser = bases.length
+        ? h(
+            'div',
+            { class: 'calc-subsec', 'data-basis-chooser': flowId },
+            h(
+              'div',
+              { class: 'row between' },
+              h('h4', { class: 'calc-subhead' }, '비교할 법정 보존 근거 선택'),
+              h('span', { class: 'small muted' }, '후보는 참고용이며 자동 선택되지 않습니다'),
+            ),
+            h(
+              'div',
+              { class: 'calc-basis-grid' },
+              orderedBases.map((basis) => {
+                const isSelected = chosenSet.has(basis.id)
+                const candReason = candMap.get(basis.id)
+                const isCand = candReason !== undefined
+                const cb = h('input', {
+                  type: 'checkbox',
+                  checked: isSelected,
+                  'data-basis-flow': flowId,
+                  'data-basis-id': basis.id,
+                  onchange: (e) => {
+                    const nextSet = new Set(calcState.retentionBases.get(flowId) ?? [])
+                    if (e.target.checked) nextSet.add(basis.id)
+                    else nextSet.delete(basis.id)
+                    if (nextSet.size) calcState.retentionBases.set(flowId, nextSet)
+                    else calcState.retentionBases.delete(flowId)
+                    calcState.retentionFocus = { flowId, basisId: basis.id }
+                    loadActiveTab({ force: true })
+                  },
+                })
+                return h(
+                  'label',
+                  { class: `calc-basis-opt${isSelected ? ' is-selected' : ''}${isCand ? ' is-candidate' : ''}` },
+                  cb,
+                  h(
+                    'span',
+                    { class: 'calc-basis-body' },
+                    h(
+                      'span',
+                      { class: 'row' },
+                      h('strong', {}, basis.record),
+                      h('span', { class: 'small muted num' }, `${formatRetentionSpan(basis.months)}${basis.minimum ? ' 이상' : ''}`),
+                      isCand ? tag('s-verify', '후보') : null,
+                    ),
+                    isCand ? h('span', { class: 'small muted calc-basis-reason' }, candReason) : null,
+                  ),
+                )
+              }),
+            ),
+          )
+        : null
+
+      return h(
+        'article',
+        { class: `panel calc-card${hasIndefinite ? ' is-conflict' : ''}`, 'data-retention-flow': flowId },
+        h(
+          'div',
+          { class: 'calc-card-head' },
+          h(
+            'div',
+            { class: 'calc-card-title-wrap' },
+            h(
+              'div',
+              { class: 'row' },
+              h('span', { class: 'mono small muted' }, flowId),
+              transferCount ? tag('s-noEvidence', `국외 이전 ${transferCount}건`) : null,
+              candMap.size ? tag('s-verify', `근거 후보 ${candMap.size}건`) : null,
+              hasIndefinite ? tag('s-gap', '영구 보유 경고') : null,
+            ),
+            h('h3', {}, flowName),
+          ),
+        ),
+        ...rowBlocks,
+        basisChooser,
+      )
+    })
+
+    const content = flowCards.length ? flowCards : [h('p', { class: 'notice' }, '등록된 처리 흐름이 없습니다.')]
+    panelBodyEl.replaceChildren(...[barEl, legalNote, indefiniteBanner, ...content].filter(Boolean))
+
+    if (calcState.retentionFocus) {
+      const { flowId, basisId } = calcState.retentionFocus
+      calcState.retentionFocus = null
+      const focusTarget = panelBodyEl.querySelector(`input[data-basis-flow="${CSS.escape(flowId)}"][data-basis-id="${CSS.escape(basisId)}"]`)
+      focusTarget?.focus({ preventScroll: true })
+    }
   }
 
   // ---- 10. 숫자형 전환 후보 (numeric) ----
@@ -6435,7 +7052,17 @@ function calcView() {
       return
     }
 
-    const cacheKey = tabId === 'retention' ? `retention:${calcState.retentionEvent}` : tabId
+    let cacheKey = tabId
+    let query = ''
+    if (tabId === 'retention') {
+      const params = new URLSearchParams()
+      if (calcState.retentionEvent) params.set('event', calcState.retentionEvent)
+      const basisParam = serializeRetentionBases()
+      if (basisParam) params.set('basis', basisParam)
+      const qs = params.toString()
+      cacheKey = `retention:${qs}`
+      query = qs ? `?${qs}` : ''
+    }
     if (!force && calcCache.has(cacheKey)) {
       renderDataForTab(tabId, calcCache.get(cacheKey).data)
       return
@@ -6444,7 +7071,6 @@ function calcView() {
     const seq = ++calcFetchSeq
     panelBodyEl.replaceChildren(h('p', { class: 'notice muted small', role: 'status' }, `${tabDef.label} 계산하는 중…`))
 
-    const query = tabId === 'retention' && calcState.retentionEvent ? `?event=${encodeURIComponent(calcState.retentionEvent)}` : ''
     try {
       const res = await (await api(`${tabDef.endpoint}${query}`)).json()
       if (!mounted || seq !== calcFetchSeq || calcState.tab !== tabId) return

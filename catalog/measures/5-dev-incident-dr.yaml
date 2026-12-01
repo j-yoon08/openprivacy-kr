@@ -70,6 +70,7 @@ checks:
     severity: high
     effort: S
     type: number
+    zeroPasses: true
     unit: 시간
     rules: [{ lte: 72, basis: "개인정보 보호법 제34조②, 시행령 제39조의3①(72시간 이내)" }]
     fix: [가능성 판정 기준과 통지 문안을 미리 준비합니다., 판정 후 72시간 안에 통지하도록 담당자와 승인 절차를 정합니다., 모의훈련에서 통지까지 걸린 시간을 측정합니다.]
@@ -298,6 +299,7 @@ checks:
     severity: high
     effort: M
     type: number
+    zeroPasses: true
     unit: 시간
     rules: [{ lte: 72, basis: "개인정보 보호법 제34조①, 시행령 제39조①(72시간 이내)" }]
     fix: [유출등을 알게 된 시점을 기록하는 기준을 정합니다., 통지문 양식과 발송 수단을 미리 준비해 72시간 안에 보냅니다., 세부 내용이 확인되지 않으면 확인된 내용으로 먼저 통지합니다.]
@@ -309,6 +311,7 @@ checks:
     severity: high
     effort: M
     type: number
+    zeroPasses: true
     unit: 시간
     rules: [{ lte: 72, basis: "개인정보 보호법 제34조④, 시행령 제40조①(1천명 이상·민감정보·고유식별정보·외부 불법 접근, 72시간 이내)" }]
     fix: [시행령 제40조①의 신고 대상 기준을 대응 절차에 넣습니다., 신고서 양식과 제출 경로(보호위원회·KISA)를 준비합니다., 구체적인 내용이 확인되지 않아도 72시간 안에 우선 신고합니다.]

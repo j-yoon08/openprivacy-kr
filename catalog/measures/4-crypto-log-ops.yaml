@@ -182,6 +182,7 @@ checks:
     severity: high
     effort: S
     type: number
+    zeroPasses: true
     unit: 일
     rules: [{ lte: 1, basis: "안전성 확보조치 기준 제9조①1(자동 업데이트 또는 정당한 사유가 없는 한 일 1회 이상)" }]
     fix: [모든 단말과 서버의 자동 업데이트를 켭니다., 자동 업데이트를 쓸 수 없는 장비는 일 1회 이상 수동 업데이트합니다., 업데이트가 멈춘 장비를 정기적으로 찾습니다.]

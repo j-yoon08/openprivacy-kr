@@ -1,10 +1,22 @@
 import { inScope } from '../assess.ts'
-import type { Catalog, Fact, Obligation } from '../catalog.ts'
+import type { Catalog, Check, Fact, Obligation } from '../catalog.ts'
 import { evaluate, type Condition, type Conditions, type Facts, type Tri } from '../condition.ts'
 import type { Profile } from '../workspace.ts'
 
-type Item = Pick<Obligation, 'id' | 'title' | 'basis' | 'when' | 'verifyWhen' | 'draft'> & { kind: 'obligation' | 'check' }
-export type ThresholdChange = Pick<Item, 'kind' | 'id' | 'title' | 'basis'> & { from: Tri; to: Tri }
+/**
+ * applies: 의무 또는 점검의 적용 여부
+ * legal: 점검이 법정 의무(check.legal)인지 여부
+ * rule: 숫자형 점검에서 해당 기준(check.rules[])이 판정 기준이 되는지 여부
+ */
+export type ThresholdAspect = 'applies' | 'legal' | 'rule'
+type Item = Pick<Obligation, 'id' | 'title' | 'basis' | 'verifyWhen' | 'draft'> & {
+  kind: 'obligation' | 'check'
+  aspect: ThresholdAspect
+  conditions: Condition[]
+  /** 판정 기준 규칙의 순서를 따지는 데 쓰는 앞선 규칙의 조건 */
+  before?: Condition[]
+}
+export type ThresholdChange = Pick<Item, 'kind' | 'aspect' | 'id' | 'title' | 'basis'> & { from: Tri; to: Tri }
 export interface Threshold {
   value: number
   operator: 'gte' | 'gt' | 'lte' | 'lt'
@@ -37,7 +49,20 @@ function collect(condition: Condition, points: Map<string, Set<number>>): void {
 
 function applicability(item: Item, facts: Facts, named: Conditions): Tri {
   if (item.verifyWhen && evaluate(item.verifyWhen, facts, named) === true) return 'unknown'
-  const result = evaluate(item.when, facts, named)
+  // assess.ts의 숫자형 판정과 같이 앞선 규칙이 확실히 적용되면 뒤 규칙은 판정 기준이 아닙니다.
+  let earlier: Tri = false
+  for (const condition of item.before ?? []) {
+    const v = evaluate(condition, facts, named)
+    if (v === true) return false
+    if (v === 'unknown') earlier = 'unknown'
+  }
+  let result: Tri = true
+  for (const condition of item.conditions) {
+    const v = evaluate(condition, facts, named)
+    if (v === false) return false
+    if (v === 'unknown') result = 'unknown'
+  }
+  if (earlier === 'unknown') result = 'unknown'
   return result === true && item.draft ? 'unknown' : result
 }
 
@@ -62,19 +87,42 @@ function nearest(
   return null
 }
 
-/** 다른 상황 값은 고정하고 의무 판정과 선택한 기준의 점검 적용 여부가 처음 바뀌는 경계를 찾습니다. */
+function ruleLimit(rule: NonNullable<Check['rules']>[number], unit: string): string {
+  return rule.gte !== undefined ? `${rule.gte}${unit} 이상` : `${rule.lte}${unit} 이하`
+}
+
+/**
+ * 다른 상황 값은 고정하고 의무 판정과, 선택한 기준의 점검 적용 여부·법정 의무 여부·숫자 판정 기준이
+ * 처음 바뀌는 경계를 찾습니다.
+ */
 export function thresholds(catalog: Catalog, profile: Profile): FactThresholds[] {
-  const items: Item[] = catalog.obligations.map(o => ({ ...o, kind: 'obligation' }))
+  const items: Item[] = catalog.obligations.map(({ id, title, basis, when, verifyWhen, draft }) =>
+    ({ kind: 'obligation', aspect: 'applies', id, title, basis, verifyWhen, draft, conditions: [when] }))
   for (const check of catalog.checks) {
-    if (check.when && inScope(check, profile.targets).length) {
-      items.push({ kind: 'check', id: check.id, title: check.need, basis: check.map.pipa.join(', '), when: check.when })
+    if (!inScope(check, profile.targets).length) continue
+    const base = { kind: 'check', id: check.id } as const
+    const applies = check.when ? [check.when] : []
+    if (check.when) items.push({ ...base, aspect: 'applies', title: check.need, basis: check.map.pipa.join(', '), conditions: applies })
+    // 법정 의무 여부는 점검이 적용될 때만 의미가 있고, assess.ts처럼 법령 연결이 있는 점검만 법정으로 봅니다.
+    if (check.legal && check.legal !== true && check.map.pipa.length) {
+      items.push({ ...base, aspect: 'legal', title: `${check.need} · 법정 의무`, basis: check.map.pipa.join(', '), conditions: [...applies, check.legal] })
+    }
+    const rules = check.rules ?? []
+    if (rules.some(rule => rule.when)) {
+      for (const [index, rule] of rules.entries()) {
+        items.push({
+          ...base, aspect: 'rule', title: `${check.need} · ${ruleLimit(rule, check.unit ?? '')} 기준`, basis: rule.basis,
+          conditions: rule.when ? [...applies, rule.when] : applies,
+          before: rules.slice(0, index).flatMap(r => r.when ? [r.when] : [{ always: true }]),
+        })
+      }
     }
   }
   const numeric = [...catalog.facts.values()].filter(f => f.type === 'number')
   const points = new Map(numeric.map(f => [f.id, new Set<number>()]))
   for (const condition of Object.values(catalog.conditions)) collect(condition, points)
   for (const item of items) {
-    collect(item.when, points)
+    for (const condition of [...item.conditions, ...item.before ?? []]) collect(condition, points)
     if (item.verifyWhen) collect(item.verifyWhen, points)
   }
   const baseline = items.map(item => ({ item, from: applicability(item, profile.facts, catalog.conditions) }))
@@ -89,9 +137,11 @@ export function thresholds(catalog: Catalog, profile: Profile): FactThresholds[]
       const changes: ThresholdChange[] = []
       for (const { item, from } of baseline) {
         const to = applicability(item, facts, catalog.conditions)
-        if (from !== to) changes.push({ kind: item.kind, id: item.id, title: item.title, basis: item.basis, from, to })
+        if (from !== to) changes.push({ kind: item.kind, aspect: item.aspect, id: item.id, title: item.title, basis: item.basis, from, to })
       }
-      return changes
+      // 점검 적용 여부 자체가 바뀌면 같은 점검의 법정 의무·기준 변화는 그 결과이므로 따로 적지 않습니다.
+      const applied = new Set(changes.filter(c => c.kind === 'check' && c.aspect === 'applies').map(c => c.id))
+      return changes.filter(c => c.kind !== 'check' || c.aspect === 'applies' || !applied.has(c.id))
     }
     return { ...fact, state: 'known', current, above: nearest(current, values, 'up', changesAt), below: nearest(current, values, 'down', changesAt) }
   })

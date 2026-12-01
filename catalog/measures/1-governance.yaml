@@ -221,6 +221,7 @@ checks:
     severity: med
     effort: S
     type: number
+    zeroPasses: true
     unit: 일
     rules: [{ lte: 60, basis: "시행령 제34조①(60일 이내)" }]
     fix: [보유 파일 중 등록 제외 대상(법 제32조②)을 구분합니다., 신규·변경 파일을 60일 이내에 등록 신청합니다., 등록 내용과 실제 처리 현황을 정기 대조합니다.]
@@ -439,6 +440,7 @@ checks:
     severity: med
     effort: S
     type: number
+    zeroPasses: true
     unit: 개월
     rules: [{ lte: 6, basis: "개인정보 보호법 제31조③2, 시행령 제32조④(6개월 이내, 부득이하면 1년 범위에서 연장)" }]
     fix: [CPO를 바꾸면 신고 기한을 일정에 등록합니다., 이사회 의결 뒤 신고서를 6개월 이내에 제출합니다.]

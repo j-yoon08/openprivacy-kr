@@ -4,6 +4,9 @@ import { renderThresholds, thresholds, type FactThresholds } from '../src/calc/t
 import type { Catalog, Obligation } from '../src/catalog.ts'
 import type { Condition } from '../src/condition.ts'
 import type { Profile } from '../src/workspace.ts'
+import { join } from 'node:path'
+import { root } from '../src/catalog.ts'
+import { Workspace } from '../src/workspace.ts'
 import { catalog } from './helpers.ts'
 
 function obligation(id: string, when: Condition, extras: Partial<Obligation> = {}): Obligation {
@@ -102,4 +105,24 @@ test('서로 가까운 소수 경계와 값이 정확히 일치할 때만 적용
   assert.equal(at(1.05).above?.value, 1.1)
   assert.equal(at(1.1).above?.operator, 'gt')
   assert.equal(at(1.1).below?.operator, 'lt')
+})
+
+test('점검의 수치 규칙과 법정 의무 조건이 바뀌는 경계도 표시한다', () => {
+  const profile = new Workspace(join(root, 'examples/sample-shop'), catalog).load().profile
+  const row = known(thresholds(catalog, profile), 'subjects')
+  // 정보주체 5만 명 미만이면 접속기록 보관 기준이 2년(기준 제8조① 단서)에서 1년(기준 제8조①)으로 바뀝니다.
+  assert.equal(row.below?.value, 50000)
+  assert.equal(row.below.operator, 'lt')
+  assert.deepEqual(row.below.changes.filter(c => c.id === 'log-retention').map(c => [c.kind, c.aspect, c.title, c.from, c.to]), [
+    ['check', 'rule', '개인정보처리시스템 접속기록 보관 기간 · 24개월 이상 기준', true, false],
+    ['check', 'rule', '개인정보처리시스템 접속기록 보관 기간 · 12개월 이상 기준', false, true],
+  ])
+  assert.ok(row.below.changes.some(c => c.kind === 'obligation' && c.id === 'log-2y'))
+  // 100만 명 이상이면 중견·대기업이 아니어도 암호키·재해복구 점검이 법정 의무가 됩니다(기준 제7조⑥, 제11조).
+  assert.equal(row.above?.value, 1000000)
+  const legal = row.above.changes.filter(c => c.aspect === 'legal').map(c => [c.id, c.from, c.to])
+  for (const id of ['cry-key', 'dr-plan', 'dr-test']) assert.deepEqual(legal.find(c => c[0] === id), [id, false, true])
+  const md = renderThresholds(thresholds(catalog, profile))
+  assert.match(md, /- \[점검\] 개인정보처리시스템 접속기록 보관 기간 · 24개월 이상 기준 · 해당 → 해당 없음 \(안전성 확보조치 기준 제8조① 단서\(2년 이상\)\)/)
+  assert.match(md, /- \[점검\] 암호키의 생성[^\n]* · 법정 의무 · 해당 없음 → 해당/)
 })
