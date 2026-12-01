@@ -285,3 +285,127 @@ test('0이 자동·즉시를 뜻하는 점검(zeroPasses)은 0으로 답하면 �
   const hits = [...r.events, ...r.unscheduled].filter((e) => JSON.stringify(e).includes('악성프로그램') && !JSON.stringify(e).includes('답변 재확인'))
   assert.deepEqual(hits, [])
 })
+
+const allFacts = { publicSystem: true, foreignOnly: true, domesticSubjects: 2000000, subjects: 2000000, agentOrdered: true }
+const periodicIds = ['gov-domestic-agent', 'pub-access', 'inc-public-pentest', 'pub-vuln', 'ppl-training', 'ops-backup', 'ops-restore', 'dr-test']
+const isPeriodic = (c: (typeof catalog.checks)[number]) =>
+  (c.type === 'number' && /주기/.test(c.need) && (c.unit === '개월' || c.unit === '일'))
+  || (c.type === 'level' && (periodicIds.includes(c.id) || /연\s*1회|연간 .*계획/.test(c.need)))
+
+test('카탈로그가 권장하는 정기 점검 수행 증적 이름은 계획 문서로 거부하지 않는다', () => {
+  // 순수 계획서만 계획 문서다. 계획 수립이 의무인 점검(-plan)은 계획서가 수행 증적이다.
+  const purePlans = new Set(['내부감사 계획서', '모의훈련 계획서', '연간 교육계획'])
+  let tried = 0
+  for (const check of catalog.checks.filter(isPeriodic)) {
+    for (const title of check.evidence) {
+      const ws = data()
+      ws.profile.facts = { ...allFacts }
+      const value = check.type === 'level' ? 'yes' : check.id === 'acc-review' ? 6 : check.unit === '일' ? 1 : 12
+      ws.answers = { [check.id]: answer(value, '2026-11-01T00:00:00Z') }
+      ws.evidence = [{ id: 'EV', title, owner: '', checks: [check.id], collectedOn: '2026-11-01', validDays: 365 }]
+      const result = calendar(catalog, ws, '2026-12-01')
+      const ids = [check.id, ...result.events.filter(e => e.kind === 'periodic').map(e => e.id)]
+      const event = result.events.find(e => e.kind === 'periodic' && ids.includes(e.id) && e.basis.includes('최근 수행 증적 EV'))
+      const refused = result.unscheduled.find(u => /계획 문서/.test(u.reason))
+      if (purePlans.has(title) && !check.id.endsWith('-plan')) {
+        assert.ok(refused && !event, `${check.id}: ${title}`)
+      } else {
+        assert.ok(event, `${check.id}: ${title} → ${JSON.stringify(result.unscheduled)}`)
+        assert.ok(!refused, `${check.id}: ${title}`)
+      }
+      tried++
+    }
+  }
+  assert.ok(tried > 40)
+})
+
+test('계획이라는 낱말이 있어도 결과·이행·실시 기록은 수행 증적이고 순수 계획서는 계획이다', () => {
+  const execution = ['내부 관리계획 이행 점검 결과 보고서', '내부감사 계획·결과 보고서', '연간 교육 계획 및 이행 결과 보고서',
+    '국내대리인 업무 계획 이행 점검 결과', '2026년 교육 계획 이행 결과 보고서', '교육 계획에 따른 교육 실시 기록', '교육계획 수행 완료 보고',
+    '보호교육 계획 이수 명단', '교육 계획 설명회 참석자 명단', '내부 관리계획 이행 점검']
+  const plans = ['연간 교육계획', '모의훈련 계획서', '내부감사 계획서', '2027년 임직원 교육 계획안', '개선 이행계획서', '교육 실시 계획',
+    '내부 관리계획 이행 점검 계획서', '연간 교육 계획 보고서', '교육 결과 보고서 초안']
+  const run = (title: string) => {
+    const ws = data()
+    ws.answers = { 'ppl-training': answer('yes', '2026-11-01T00:00:00Z') }
+    ws.evidence = [{ id: 'EV', title, owner: '', checks: ['ppl-training'], collectedOn: '2026-10-01', validDays: 365 }]
+    return calendar(catalog, ws, '2026-12-01')
+  }
+  for (const title of execution) {
+    const event = run(title).events.find(e => e.kind === 'periodic' && e.id === 'ppl-training')
+    assert.equal(event?.date, '2027-10-01', title)
+  }
+  for (const title of plans) {
+    const result = run(title)
+    assert.ok(!result.events.some(e => e.kind === 'periodic' && e.id === 'ppl-training'), title)
+    assert.match(result.unscheduled.find(u => u.id === 'ppl-training')!.reason, /계획 문서/, title)
+  }
+})
+
+test('기준을 충족하지 않는 수치 답변(0·음수·적용 미정 규칙 모두 위반)은 이행 확인 필요로 표시한다', () => {
+  const overdue = (result: ReturnType<typeof calendar>, ids: string[]) => {
+    const periodic = result.events.filter(e => e.kind === 'periodic' && ids.includes(e.id))
+    assert.equal(periodic.length, 1, ids.join('+'))
+    assert.equal(periodic[0]!.date, '2026-12-01', ids.join('+'))
+    assert.equal(periodic[0]!.overdue, true, ids.join('+'))
+    assert.match(periodic[0]!.title, /^이행 확인 필요 · /, ids.join('+'))
+    assert.ok(!result.unscheduled.some(u => ids.includes(u.id)), ids.join('+'))
+    return periodic[0]!
+  }
+  const ws = data()
+  ws.profile.facts = { subjects: 10000 }
+  ws.answers = {
+    'gov-internal-plan-review': { ...answer(0, '2026-11-01T00:00:00Z'), note: '점검 안 함' },
+    'inc-drill-cycle': answer(-1, '2026-11-01T00:00:00Z'),
+    'ops-malware-update-days': answer(-1, '2026-11-01T00:00:00Z'),
+  }
+  const zero = calendar(catalog, ws, '2026-12-01')
+  assert.match(overdue(zero, ['gov-internal-plan-review']).basis, /입력 0개월.*미실시/)
+  assert.match(overdue(zero, ['inc-drill-cycle', 'inc-drill']).basis, /입력 -1개월/)
+  assert.match(overdue(zero, ['ops-malware-update-days']).basis, /입력 -1일/)
+
+  // 공공시스템 여부를 모르면 6개월·12개월 기준 모두 후보이고 18개월·0개월은 둘 다 충족하지 못한다.
+  const unknown = data()
+  unknown.answers = { 'acc-review': answer(18, '2026-11-01T00:00:00Z'), 'inc-vuln': answer(18, '2026-11-01T00:00:00Z') }
+  const unknownResult = calendar(catalog, unknown, '2026-12-01')
+  const event = overdue(unknownResult, ['acc-review', 'pub-access'])
+  assert.match(event.basis, /입력 18개월.*6개월.*12개월/)
+  assert.match(event.basis, /공공시스템/)
+  assert.match(event.basis, /적용 기준.*확인/)
+  const vulnEvent = overdue(unknownResult, ['inc-vuln', 'pub-vuln'])
+  assert.match(vulnEvent.basis, /입력 18개월.*12개월/)
+  assert.match(vulnEvent.basis, /공공시스템/)
+  assert.match(vulnEvent.basis, /적용 기준.*확인/)
+
+  const unknownZero = data()
+  unknownZero.answers = { 'acc-review': answer(0, '2026-11-01T00:00:00Z') }
+  const zeroUnknownEvent = overdue(calendar(catalog, unknownZero, '2026-12-01'), ['acc-review', 'pub-access'])
+  assert.match(zeroUnknownEvent.basis, /입력 0개월.*미실시.*6개월.*12개월/)
+  assert.match(zeroUnknownEvent.basis, /공공시스템/)
+  assert.match(zeroUnknownEvent.basis, /적용 기준.*확인/)
+})
+
+test('쌍 점검에서 미충족 답변이 충족 답변의 미래 일정보다 우선하고 사유 없는 해당 없음은 수행으로 보지 않는다', () => {
+  const ws = data()
+  ws.answers = {
+    'gov-audit': answer('yes', '2026-11-01T00:00:00Z'), 'gov-audit-cycle': { ...answer(0, '2026-11-01T00:00:00Z'), note: '감사 미실시' },
+    'inc-drill': answer('no', '2026-11-01T00:00:00Z'), 'inc-drill-cycle': answer(12, '2026-11-01T00:00:00Z'),
+    'ppl-training': answer('na', '2026-11-01T00:00:00Z'), 'ops-backup': { ...answer('na', '2026-11-01T00:00:00Z'), note: '   ' },
+    'gov-risk-cycle': answer('na', '2026-11-01T00:00:00Z'), 'gov-risk-method': answer('yes', '2026-11-01T00:00:00Z'),
+  }
+  ws.evidence = [
+    { id: 'AUDIT', title: '내부감사 결과 보고서', owner: '', checks: ['gov-audit'], collectedOn: '2026-11-01', validDays: 365 },
+    { id: 'DRILL', title: '모의훈련 결과 보고서', owner: '', checks: ['inc-drill-cycle'], collectedOn: '2026-11-01', validDays: 365 },
+    { id: 'EDU', title: '교육 이수 명단', owner: '', checks: ['ppl-training'], collectedOn: '2026-11-01', validDays: 365 },
+    { id: 'BAK', title: '복구 시험 결과', owner: '', checks: ['ops-backup'], collectedOn: '2026-11-01', validDays: 365 },
+  ]
+  const result = calendar(catalog, ws, '2026-12-01')
+  for (const [ids, reason] of [[['gov-audit', 'gov-audit-cycle'], /입력 0개월/], [['inc-drill', 'inc-drill-cycle'], /미이행/],
+    [['ppl-training'], /해당 없음.*사유/], [['ops-backup'], /해당 없음.*사유/],
+    [['gov-risk-method', 'gov-risk-cycle'], /해당 없음.*사유/]] as const) {
+    const periodic = result.events.filter(e => e.kind === 'periodic' && (ids as readonly string[]).includes(e.id))
+    assert.deepEqual(periodic.map(e => [e.date, e.overdue]), [['2026-12-01', true]], ids.join('+'))
+    assert.match(periodic[0]!.title, /^이행 확인 필요 · /)
+    assert.match(periodic[0]!.basis, reason)
+  }
+})
