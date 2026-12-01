@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { calendar, renderCalendar, toIcs, workspaceCalendar } from '../src/calc/calendar.ts'
 import type { Answer, WorkspaceData } from '../src/workspace.ts'
-import { catalog, workspace } from './helpers.ts'
+import { catalog, setup, workspace } from './helpers.ts'
 
 function data(): Pick<WorkspaceData, 'profile' | 'evidence' | 'answers'> {
   return { profile: { facts: {}, targets: ['pipa', 'ismsp', 'iso'] }, answers: {}, evidence: [] }
@@ -277,4 +277,11 @@ test('작업공간마다 다른 ICS UID를 쓰고 같은 작업공간 재수출�
   const other = uids(toIcs(workspaceCalendar(b, '2026-12-01'), stamp))
   assert.equal(other.length, first.length)
   for (const uid of other) assert.ok(!first.includes(uid))
+})
+
+test('0이 자동·즉시를 뜻하는 점검(zeroPasses)은 0으로 답하면 정기 일정이나 미정 항목을 만들지 않는다', () => {
+  const { ws } = setup({}, { 'ops-malware-update-days': { value: 0 } })
+  const r = calendar(catalog, ws.load(), '2026-12-01', new Map())
+  const hits = [...r.events, ...r.unscheduled].filter((e) => JSON.stringify(e).includes('악성프로그램') && !JSON.stringify(e).includes('답변 재확인'))
+  assert.deepEqual(hits, [])
 })
