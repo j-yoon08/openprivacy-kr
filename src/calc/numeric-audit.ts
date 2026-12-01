@@ -84,6 +84,8 @@ function covers(check: Check, threshold: Threshold, passage: Passage, sibling: b
   return (check.rules ?? []).some(rule => {
     if (!sibling && !citation.test(rule.basis)) return false
     if (check.unit === threshold.unit) return rule[threshold.rule] === threshold.value
+    // "일 1회 이상"(회/일 ≥ 1)은 "주기 1일 이하"(일 ≤ 1)와 같습니다
+    if (check.unit === '일' && threshold.unit === '회/일') return threshold.rule === 'gte' && threshold.value === 1 && rule.lte === 1
     if (check.unit !== '개월') return false
     if (threshold.unit === '년') return rule[threshold.rule] === threshold.value * 12
     return threshold.rule === 'gte' && threshold.value === 1 && rule.lte !== undefined && rule.lte === monthsPerPeriod.get(threshold.unit)

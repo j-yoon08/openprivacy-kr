@@ -5,7 +5,15 @@ import { loadLaw } from '../src/law.ts'
 import { catalog } from './helpers.ts'
 
 const law = loadLaw(catalog)
-const audit = auditNumericChecks(catalog, law)
+// 이 감사가 찾아낸 후보는 숫자 점검으로 이미 반영했으므로, 반영 전 카탈로그로 감지 능력을 시험합니다
+const converted = new Set(['inc-possible-hours', 'pub-pentest-cycle', 'ops-malware-update-days'])
+const before = { ...catalog, checks: catalog.checks.filter(c => !converted.has(c.id)) }
+const audit = auditNumericChecks(before, law)
+
+test('반영한 숫자 점검은 더 이상 후보로 나오지 않는다', () => {
+  const now = auditNumericChecks(catalog, law).proposals.map(p => p.checkId)
+  for (const id of ['ops-malware', 'inc-possible', 'inc-public-pentest']) assert.ok(!now.includes(id), id)
+})
 
 test('수치 후보는 항·호의 원문과 적용 조건을 보존한다', () => {
   const updates = audit.proposals.find(p => p.checkId === 'ops-malware')
@@ -33,7 +41,7 @@ test('기존 숫자 점검과 같은 기한·주기는 제외하고 같은 조�
   assert.ok(reported.includes('inc-public-pentest'))
   assert.ok(reported.includes('inc-possible'))
 
-  const checks = catalog.checks.filter(c => c.id !== 'acc-review' && c.id !== 'log-retention')
+  const checks = before.checks.filter(c => c.id !== 'acc-review' && c.id !== 'log-retention')
   const uncovered = auditNumericChecks({ ...catalog, checks }, law).proposals
   assert.deepEqual(uncovered.filter(p => p.checkId === 'pub-access').map(p => [p.article, p.clause, p.unit, p.rule, p.value]),
     [['기준 제16조', '④', '회/반기', 'gte', 1]])
@@ -53,10 +61,11 @@ test('같은 조문의 다른 호, 규모 조건, 법정 수치로 확인되지 
 test('인용 조문이 없는 입력은 카탈로그 문구만 보고 법정 기한을 만들지 않는다', () => {
   const byId = new Map(law.byId)
   byId.delete('영 제39조의3')
-  const missing = auditNumericChecks(catalog, { ...law, byId })
+  const missing = auditNumericChecks(before, { ...law, byId })
   assert.ok(!missing.proposals.some(p => p.checkId === 'inc-possible'))
   assert.ok(missing.unverified.some(p => p.checkId === 'inc-possible'))
   assert.match(renderNumericAudit(missing), /법정 수치 근거 미확인/)
   assert.match(renderNumericAudit({ proposals: [], unverified: [] }), /전환 후보 없음/)
-  assert.match(renderNumericAudit(), /기준 제9조①1/)
+  assert.match(renderNumericAudit(), /^# 수치형 전환 검토/)
+  assert.match(renderNumericAudit(audit), /기준 제9조①1/)
 })

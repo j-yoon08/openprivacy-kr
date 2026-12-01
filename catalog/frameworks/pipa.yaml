@@ -246,7 +246,7 @@ requirements:
     group: "개인정보 보호법"
     points:
       - { text: "① 유출등을 알게 되면 72시간 이내에 법정 사항을 정보주체에게 통지", checks: [inc-notify, inc-notify-hours] }
-      - { text: "② 유출등의 가능성을 알게 되면 72시간 이내에 가능성 통지", checks: [inc-possible] }
+      - { text: "② 유출등의 가능성을 알게 되면 72시간 이내에 가능성 통지", checks: [inc-possible, inc-possible-hours] }
       - { text: "③ 피해 확산 방지와 피해 최소화 대책 마련·조치", checks: [inc-plan, inc-respond] }
       - { text: "④ 신고 대상 유출등은 72시간 이내에 보호위원회 또는 KISA에 신고", checks: [inc-notify, inc-report-hours] }
   - id: "제34조의2"
@@ -370,7 +370,7 @@ requirements:
     title: "악성프로그램 등 방지"
     group: "안전성 확보조치 기준"
     points:
-      - { text: "①1 보안 프로그램 설치·운영과 자동 또는 일 1회 이상 업데이트", checks: [ops-malware] }
+      - { text: "①1 보안 프로그램 설치·운영과 자동 또는 일 1회 이상 업데이트", checks: [ops-malware, ops-malware-update-days] }
       - { text: "①2 발견된 악성프로그램 삭제 등 대응", checks: [ops-malware, ops-malware-response] }
       - { text: "② 악성프로그램 경보·보안 업데이트 공지 시 즉시 업데이트", checks: [ops-patch] }
   - id: "기준 제10조"
@@ -424,5 +424,5 @@ requirements:
     group: "안전성 확보조치 기준"
     points:
       - { text: "① 공공시스템별 연 1회 이상 취약점 점검", checks: [pub-vuln] }
-      - { text: "② 외부 전문가 침투테스트 연 1회 이상", checks: [inc-public-pentest] }
+      - { text: "② 외부 전문가 침투테스트 연 1회 이상", checks: [inc-public-pentest, pub-pentest-cycle] }
       - { text: "③ 점검 결과에 따른 보완조치 지체 없이 시행", checks: [pub-vuln] }
