@@ -6,7 +6,7 @@ import { InputError, today, type Workspace } from '../workspace.ts'
 import { renderCalendar, toIcs, workspaceCalendar } from './calendar.ts'
 import { deriveFacts, renderDerivedFacts } from './derive-facts.ts'
 import { calculateFines, loadFineRules, renderFines } from './fines.ts'
-import { calculateIncident, renderIncident } from './incident.ts'
+import { calculateIncident, parseIncidentInput, renderIncident, type RawIncidentInput } from './incident.ts'
 import { computeMetrics, renderMetrics } from './metrics.ts'
 import { auditNumericChecks, renderNumericAudit } from './numeric-audit.ts'
 import { calculateRetention, loadRetentionBases, renderRetention } from './retention.ts'
@@ -14,8 +14,8 @@ import { renderRiskSuggestions, suggestRisks } from './risk.ts'
 import { renderSuggestions, suggestAnswers } from './suggest.ts'
 import { renderThresholds, thresholds } from './thresholds.ts'
 
-export const calcUsage = `  calc incident --at <일시> [--possible] [--subjects N] [--sensitive] [--unique] [--card] [--external] [--online] [--network]
-                                유출등 통지·신고 대상과 기한(72시간·24시간) 계산
+export const calcUsage = `  calc incident [--at 일시] [--subjects N] [--sensitive] [--unique] [--card] [--external] [--possible-at 일시 --ground 사유] [--online] [--network] [--network-at 일시]
+                                유출등 통지·신고 대상과 기한(72시간·24시간) 계산. 확정과 가능성 집단을 함께 적을 수 있습니다
   calc fines                    부족한 법적 의무의 과태료 기준액·과징금 상한(참고)
   calc calendar [--ics 파일]    정기 의무·증적 만료·재확인·시행일 일정(ICS 내보내기)
   calc facts                    처리 흐름에서 찾은 상황 항목 제안과 모순
@@ -26,23 +26,14 @@ export const calcUsage = `  calc incident --at <일시> [--possible] [--subjects
   calc numeric                  숫자로 바꿔 판정할 수 있는 점검 후보
   calc metrics                  가중 준비도, ISMS-P·법 요건별 준비도, 답변율, 잔여 공수 추정`
 
-export interface CalcOptions {
-  at?: string; possible?: boolean; subjects?: string; sensitive?: boolean; unique?: boolean; card?: boolean
-  external?: boolean; online?: boolean; network?: boolean; ics?: string; event?: string
+export interface CalcOptions extends RawIncidentInput {
+  ics?: string; event?: string
 }
 
 /** calc 하위 명령을 실행하고 출력할 글을 돌려줍니다. */
 export function runCalc(sub: string | undefined, o: CalcOptions, catalog: Catalog, ws: Workspace): string {
   switch (sub) {
-    case 'incident': {
-      if (!o.at) throw new InputError('--at <유출등을 안 일시, 예: 2026-12-01T15:00>이 필요합니다')
-      const subjects = o.subjects === undefined ? undefined : Number(o.subjects)
-      if (subjects !== undefined && !Number.isInteger(subjects)) throw new InputError('--subjects는 정수로 적으세요')
-      return renderIncident(calculateIncident({
-        learnedAt: o.at, breach: o.possible ? 'possible' : 'confirmed', affectedSubjects: subjects,
-        sensitive: o.sensitive, uniqueId: o.unique, cardAccount: o.card, externalIllegalAccess: o.external, onlineService: o.online, networkIncident: o.network,
-      }))
-    }
+    case 'incident': return renderIncident(calculateIncident(parseIncidentInput(o)))
     case 'numeric': return renderNumericAudit(auditNumericChecks(catalog, loadLaw(catalog)))
   }
   const data = ws.load()
@@ -69,11 +60,7 @@ export function runCalc(sub: string | undefined, o: CalcOptions, catalog: Catalo
 /** 웹 화면용: 하위 명령의 구조화된 결과와 같은 내용의 Markdown을 함께 돌려줍니다. */
 export function calcJson(sub: string, o: CalcOptions, catalog: Catalog, ws: Workspace): { data: unknown; markdown: string } {
   if (sub === 'incident') {
-    if (!o.at) throw new InputError('유출등을 안 일시가 필요합니다')
-    const r = calculateIncident({
-      learnedAt: o.at, breach: o.possible ? 'possible' : 'confirmed', affectedSubjects: o.subjects === undefined || o.subjects === '' ? undefined : Number(o.subjects),
-      sensitive: o.sensitive, uniqueId: o.unique, cardAccount: o.card, externalIllegalAccess: o.external, onlineService: o.online, networkIncident: o.network,
-    })
+    const r = calculateIncident(parseIncidentInput(o))
     return { data: r, markdown: renderIncident(r) }
   }
   if (sub === 'numeric') { const r = auditNumericChecks(catalog, loadLaw(catalog)); return { data: r, markdown: renderNumericAudit(r) } }

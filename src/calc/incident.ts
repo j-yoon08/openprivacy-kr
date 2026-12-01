@@ -41,23 +41,6 @@ const inputSchema = z.strictObject({
  */
 export type IncidentInput = z.input<typeof inputSchema>
 
-/**
- * @deprecated 이전 단일 단계 입력. src/calc/cli.ts가 parseIncidentInput으로 옮겨 가면 지운다.
- * breach가 confirmed이면 확인 집단만, possible이면 가능성 집단만 있는 사고로 계산한다.
- */
-export interface LegacyIncidentInput {
-  learnedAt: string
-  breach: 'confirmed' | 'possible'
-  possibilityGround?: PossibilityGround | null
-  affectedSubjects?: number | null
-  sensitive?: boolean | null; uniqueId?: boolean | null; cardAccount?: boolean | null; externalIllegalAccess?: boolean | null
-  onlineService?: boolean | null; networkIncident?: boolean | null; networkLearnedAt?: string
-}
-function fromLegacy({ learnedAt, breach, possibilityGround, onlineService, networkIncident, networkLearnedAt, ...facts }: LegacyIncidentInput): IncidentInput {
-  return breach === 'confirmed'
-    ? { confirmed: { learnedAt, ...facts }, onlineService, networkIncident, networkLearnedAt }
-    : { possible: { learnedAt, possibilityGround }, onlineService, networkIncident, networkLearnedAt }
-}
 
 /** CLI 옵션·HTTP 본문에서 온 값. 문자열 그대로 넘기면 parseIncidentInput이 해석한다. */
 export interface RawIncidentInput {
@@ -217,8 +200,8 @@ function duty(id: DutyId, title: string, basis: string, applies: Tri, deadline: 
 }
 
 /** 현행 수록 조문 기준. 유출이 확인된 사람과 가능성만 있는 사람은 나누어 계산한다. */
-export function calculateIncident(input: IncidentInput | LegacyIncidentInput): IncidentResult {
-  const parsed = inputSchema.safeParse('breach' in input ? fromLegacy(input) : input)
+export function calculateIncident(input: IncidentInput): IncidentResult {
+  const parsed = inputSchema.safeParse(input)
   if (!parsed.success) {
     const messages = parsed.error.issues.map((issue) => {
       const field = schemaFields[issue.path.join('.')]

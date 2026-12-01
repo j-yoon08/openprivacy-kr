@@ -23,9 +23,11 @@ const uploadMeta = z.strictObject({
 })
 
 /** 127.0.0.1에만 열고, Host와 토큰을 확인해 다른 웹사이트의 요청(DNS rebinding·CSRF)을 막습니다. */
+const flag = z.union([z.boolean(), z.string().max(8)]).optional()
+const text = z.string().max(40).optional()
 const calcInput = z.strictObject({
-  at: z.string().max(40), possible: z.boolean().optional(), subjects: z.string().max(12).optional(), sensitive: z.boolean().optional(), unique: z.boolean().optional(),
-  card: z.boolean().optional(), external: z.boolean().optional(), online: z.boolean().optional(), network: z.boolean().optional(),
+  at: text, subjects: z.union([z.string().max(16), z.number()]).optional(), sensitive: flag, unique: flag, card: flag, external: flag,
+  possibleAt: text, ground: text, online: flag, network: flag, networkAt: text,
 })
 
 export function createApp(ws: Workspace, catalog: Catalog): { server: Server; token: string } {
