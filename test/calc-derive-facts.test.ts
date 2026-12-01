@@ -57,3 +57,49 @@ test('비슷한 단어, 명시적 부정, 미정 상태와 빈 행을 단서로 
   const mixed = collections.flows.parse([{ id: 'F3', name: '예시', items: '주민번호 미수집, 계좌번호' }])
   assert.deepEqual(deriveFacts(mixed, { cardAccount: '' }).map(r => [r.fact, r.status]), [['cardAccount', 'suggested']])
 })
+
+test('제공·위탁 부정 문구는 그 관계의 단서가 되지 않고 함께 적힌 처리 항목은 그대로 찾는다', () => {
+  const flows = collections.flows.parse([
+    { id: 'F1', name: '회원 관리', items: '주민등록번호 (제3자 제공 없음), 건강정보 (마케팅 이용 금지), 주민번호(미수집)',
+      legalBasis: '법령상 의무 (제3자 제공 없음)', thirdParties: '제3자 제공하지 아니함' },
+    { id: 'F2', name: '주문 처리', thirdParties: '제공 없음', legalBasis: '계약 이행, 제3자 제공하지 아니함' },
+  ])
+  const rows = deriveFacts(flows, { thirdParty: false })
+  assert.deepEqual(rows.map(r => r.fact), ['rrn', 'uniqueId', 'sensitive'])
+  assert.deepEqual(rows.find(r => r.fact === 'rrn')?.evidence.map(e => e.word), ['주민등록번호'])
+  assert.doesNotMatch(renderDerivedFacts(rows), /제3자 제공/)
+})
+
+test('【작성 필요】 자리표시는 단서로 쓰지 않는다', () => {
+  const flows = collections.flows.parse([
+    { id: 'F1', name: '주문 처리', items: '【작성 필요: 처리 항목】', processors: '【작성 필요】', thirdParties: '【작성 필요】', overseas: '【작성 필요】',
+      provisions: [{ recipient: '【작성 필요】' }], transfers: [{ country: '【작성 필요: 이전 국가】' }] },
+  ])
+  assert.deepEqual(deriveFacts(flows, { outsourcing: false, thirdParty: false, overseas: false }), [])
+})
+
+test('법 제23조①과 영 제18조의 민감정보 항목을 찾는다', () => {
+  const flows = collections.flows.parse([{ id: 'F1', name: '조합원 관리',
+    items: '사상·신념, 노동조합 가입·탈퇴, 정당 가입 여부, 정치적 견해, 건강, 성생활, 유전정보, 범죄경력, 생체인식정보, 인종·민족' }])
+  const sensitive = deriveFacts(flows, { sensitive: false }).find(r => r.fact === 'sensitive')
+  assert.equal(sensitive?.status, 'contradiction')
+  assert.deepEqual(sensitive?.evidence.map(e => e.word), [
+    '생체인식', '사상·신념', '노동조합', '정당 가입', '정치적 견해', '건강', '성생활', '유전정보', '범죄경력', '인종', '민족',
+  ])
+  const plain = collections.flows.parse([{ id: 'F2', name: '회원', items: '정당한 사유, 민족문화 강좌명, 사상체질 메모' }])
+  assert.deepEqual(deriveFacts(plain, {}), [])
+})
+
+test('자체·직접 운영과 국내 보관, 비공개 CCTV를 위탁·국외 이전·공개 CCTV로 보지 않는다', () => {
+  const flows = collections.flows.parse([
+    { id: 'F1', name: '회원 관리', processors: '내부 개발팀 직접 운영', overseas: '국내 AWS 서울 리전', systems: '출입통제 구역 비공개 CCTV' },
+    { id: 'F2', name: '주문 처리', processors: '자체 운영', overseas: '해당 없음. 국내 서버만 사용.' },
+    { id: 'F3', name: '상담', processors: '직접 처리' },
+    { id: 'F4', name: '배송', processors: '자체 서버 운영' },
+  ])
+  assert.deepEqual(deriveFacts(flows, { outsourcing: false, overseas: false, cctv: false }), [])
+  const mixed = collections.flows.parse([{ id: 'F5', name: '결제', processors: '자체 운영, 예시결제대행사(결제 처리 위탁)', overseas: '국내 보관, 미국 예시클라우드' }])
+  assert.deepEqual(deriveFacts(mixed, {}).map(r => [r.fact, r.evidence.map(e => e.word)]), [
+    ['outsourcing', ['예시결제대행사(결제 처리 위탁)']], ['overseas', ['미국 예시클라우드']],
+  ])
+})
