@@ -43,7 +43,14 @@ export function runCalc(sub: string | undefined, o: CalcOptions, catalog: Catalo
     case 'metrics': return renderMetrics(computeMetrics(assess(catalog, data, ws, today()), catalog))
     case 'calendar': {
       const cal = workspaceCalendar(ws)
-      if (o.ics) writeFileSync(o.ics, toIcs(cal), { flag: 'wx' })
+      if (o.ics) {
+        try {
+          writeFileSync(o.ics, toIcs(cal), { flag: 'wx', mode: 0o600 })
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new InputError(`이미 있는 파일입니다: ${o.ics}. 다른 이름을 쓰세요.`)
+          throw e
+        }
+      }
       return renderCalendar(cal) + (o.ics ? `\nICS 파일을 만들었습니다: ${o.ics}\n` : '')
     }
     case 'facts': return renderDerivedFacts(deriveFacts(data.flows, data.profile.facts))
@@ -91,9 +98,13 @@ function retentionReport(data: ReturnType<Workspace['load']>, o: CalcOptions) {
   const flows = new Set(data.flows.map((f) => f.id))
   const chosen = new Map<string, string[]>()
   for (const part of (o.basis ?? '').split(',').map((s) => s.trim()).filter(Boolean)) {
-    const [flowId, ids = ''] = part.split('=')
-    if (!flowId || !flows.has(flowId)) throw new InputError(`--basis의 처리 흐름 ID를 확인하세요: ${flowId}`)
-    const list = ids.split('+').map((s) => s.trim()).filter(Boolean)
+    const pieces = part.split('=')
+    if (pieces.length !== 2) throw new InputError(`--basis 형식을 확인하세요: ${part} (예: PF-1=ecommerce-payment+ecommerce-contract)`)
+    const [flowId = '', ids = ''] = pieces.map((s) => s.trim())
+    if (!flows.has(flowId)) throw new InputError(`--basis의 처리 흐름 ID를 확인하세요: ${flowId}`)
+    if (chosen.has(flowId)) throw new InputError(`--basis에 처리 흐름 ${flowId}를 두 번 적었습니다. 근거는 +로 이어 한 번에 적으세요.`)
+    // URL 쿼리에서 +는 공백으로 바뀌므로 공백도 구분자로 받습니다.
+    const list = ids.split(/[+\s]+/).filter(Boolean)
     const unknown = list.filter((id) => !known.has(id))
     if (!list.length || unknown.length) throw new InputError(`--basis의 근거 ID를 확인하세요: ${unknown.join(', ') || part}. 가능한 값: ${[...known].join(', ')}`)
     chosen.set(flowId, list)

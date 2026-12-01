@@ -23,12 +23,9 @@ const uploadMeta = z.strictObject({
 })
 
 /** 127.0.0.1에만 열고, Host와 토큰을 확인해 다른 웹사이트의 요청(DNS rebinding·CSRF)을 막습니다. */
-const flag = z.union([z.boolean(), z.string().max(8)]).optional()
-const text = z.string().max(40).optional()
-const calcInput = z.strictObject({
-  at: text, subjects: z.union([z.string().max(16), z.number()]).optional(), sensitive: flag, unique: flag, card: flag, external: flag,
-  possibleAt: text, ground: text, online: flag, network: flag, networkAt: text,
-})
+// 값의 형식 검사와 한국어 안내는 parseIncidentInput이 맡습니다. 여기서는 알려진 항목만 남깁니다.
+const incidentKeys = ['at', 'subjects', 'sensitive', 'unique', 'card', 'external', 'possibleAt', 'ground', 'online', 'network', 'networkAt'] as const
+const calcInput = z.record(z.string(), z.unknown()).transform((o) => Object.fromEntries(incidentKeys.filter((k) => k in o).map((k) => [k, o[k]])))
 
 export function createApp(ws: Workspace, catalog: Catalog): { server: Server; token: string } {
   const token = randomBytes(24).toString('hex')

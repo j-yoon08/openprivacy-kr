@@ -203,7 +203,7 @@ function judge(catalog: Catalog, check: Check, data: WorkspaceData, evidence: st
   if (check.type === 'number') {
     const unit = check.unit ?? ''
     const limit = (r: NonNullable<Check['rules']>[number]) => (r.gte !== undefined ? `${r.gte}${unit} 이상` : `${r.lte}${unit} 이하`)
-    const satisfies = (r: NonNullable<Check['rules']>[number], v: number) => (r.gte === undefined || v >= r.gte) && (r.lte === undefined || ((v > 0 || check.zeroPasses === true) && v <= r.lte))
+    const satisfies = (r: NonNullable<Check['rules']>[number], v: number) => (r.gte === undefined || v >= r.gte) && (r.lte === undefined || ((v > 0 || (v === 0 && check.zeroPasses === true)) && v <= r.lte))
     // 앞선 규칙의 적용 여부를 모르면 뒤 규칙도 후보입니다. 확실히 적용되는 규칙에서 멈춥니다.
     const candidates: NonNullable<Check['rules']> = []
     const missing: string[] = []
