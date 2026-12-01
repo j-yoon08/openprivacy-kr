@@ -42,6 +42,57 @@ const todo = /【\s*작성\s*필요[^】]*】?/g
 const qualifier = /[(（]([^()（）]*)[)）]/g
 const otherRelation = /제\s*3\s*자|제삼자|제공|이전|위탁|마케팅|광고|홍보|이용/
 const ownProcessing = /수집|처리|보관|저장/
+const clauseSeparator = /\s+(?:및|그리고|이?후)\s+|(?<=[가-힣A-Za-z0-9)])\s*[·ㆍ・/]\s*|(?<=[가-힣A-Za-z0-9)])[와과]\s+/g
+const closedParen = /[(][^()]*[)]|（[^（）]*）/g
+const domestic = /국내/
+/** 국내 보관과 함께 적은 구절에서 국외임을 드러내는 표현(해외·국가·주요 클라우드 리전). */
+const foreign = new RegExp([
+  '국내외|국외|해외|외국|역외|타국',
+  '(?<![가-힣])(?:미국|중국|일본|홍콩|대만|싱가포르|베트남|인도네시아|말레이시아|필리핀|태국|인도(?=$|[\\s,·/()에서의로])|호주|오스트레일리아|뉴질랜드|캐나다|멕시코|브라질|칠레|영국|독일|프랑스|아일랜드|네덜란드|스위스|스웨덴|노르웨이|핀란드|덴마크|벨기에|룩셈부르크|이탈리아|스페인|폴란드|오스트리아|체코|이스라엘|아랍에미리트|유럽|북미|미주|남미|동남아|오세아니아)',
+  '(?<![가-힣])(?:도쿄|오사카|버지니아|오레곤|오리건|캘리포니아|오하이오|아이오와|시애틀|뉴욕|실리콘밸리|샌프란시스코|프랑크푸르트|런던|더블린|시드니|멜버른|뭄바이|상하이|베이징|심천|타이베이|자카르타|방콕|하노이|두바이|취리히|암스테르담|스톡홀름|밀라노|마드리드)',
+  '(?<![A-Za-z])(?:(?:us|eu|europe|sa|ca|me|af|il|cn|australia|northamerica|southamerica)-(?:east|west|north|south|central|northwest|northeast|southeast|southwest)\\d*|ap-(?:south|southeast|east|northeast-[13])|asia-(?:south|southeast|east|northeast[12]))(?![A-Za-z])',
+  '(?<![A-Za-z])(?:overseas|abroad|foreign|united\\s+states|america|japan|tokyo|osaka|china|singapore|hong\\s+kong|taiwan|vietnam|india|australia|sydney|canada|europe|germany|frankfurt|france|paris|ireland|dublin|netherlands|amsterdam|london|virginia|oregon|california|ohio|iowa|switzerland|zurich)(?![A-Za-z])',
+].join('|'), 'i')
+/** 영문 대문자 약어(EU·US·USA·UK·UAE)는 일반 영단어(예: us)와 섞이지 않도록 대문자로만 봅니다. */
+const foreignCode = /(?<![A-Za-z])(?:EU|US|USA|UK|UAE)(?![A-Za-z])/
+/** 국내 없는 후속 구절의 글로벌 표기만 국외 단서로 봅니다(국내 글로벌 클라우드 서울 리전 제외). */
+const globalHint = /글로벌|(?<![A-Za-z])global(?![A-Za-z])/i
+const cctvNoun = /\bCCTV\b|영상정보처리기기/i
+const publicCctv = /(?<!비)공개/
+const fixedCctv = /고정형/
+
+/** 한 부분 안에서 괄호 바깥의 및·그리고·후·와/과·가운뎃점·빗금으로 이어진 구절을 나눕니다. 제외 문구(국내·비공개·이동형)를 구절마다 따지기 위해서만 씁니다. */
+function clauses(part: string): string[] {
+  const spans: Array<[number, number]> = []
+  for (const m of part.matchAll(closedParen)) {
+    if (m.index !== undefined) spans.push([m.index, m.index + m[0].length])
+  }
+  const result: string[] = []
+  let start = 0
+  for (const match of part.matchAll(clauseSeparator)) {
+    const index = match.index
+    if (index === undefined) continue
+    if (spans.some(([s, e]) => index > s && index < e)) continue
+    const sep = match[0]
+    if (sep[0] === '와' || sep[0] === '과') {
+      const code = part.charCodeAt(index - 1)
+      if (code >= 0xac00 && code <= 0xd7a3 && ((code - 0xac00) % 28 === 0) !== (sep[0] === '와')) continue
+    }
+    const piece = part.slice(start, index).trim()
+    if (piece) result.push(piece)
+    start = index + sep.length
+  }
+  const tail = part.slice(start).trim()
+  if (tail) result.push(tail)
+  return result
+}
+
+function isForeignClause(clause: string, hasDomestic: boolean): boolean {
+  const withoutDomestic = clause.replace(/국내(?!외)/g, ' ')
+  return foreign.test(withoutDomestic)
+    || foreignCode.test(withoutDomestic)
+    || (!hasDomestic && globalHint.test(clause))
+}
 
 function parts(value: string): string[] {
   return value.replace(todo, ' ').split(/[,;\n。]|\.\s+|\s+\/\s+/)
@@ -85,9 +136,24 @@ export function deriveFacts(flows: readonly Flow[], facts: Readonly<Facts>): Der
       scan('marketing', field, value, marketing)
     }
     for (const [field, value] of [['처리 시스템', flow.systems], ['수집 출처', flow.source], ['처리 항목', flow.items]] as const) {
+      // 비공개·이동형은 그 말을 적은 구절의 CCTV만 제외합니다(예: 비공개 CCTV 및 매장 입구 공개 CCTV).
+      // CCTV 명사 없는 앞 구절의 비공개·이동형은 뒤 구절에 이어지되 공개·고정형 명시로 풀립니다.
+      const words = new Set<string>()
       for (const part of parts(value)) {
-        if (!/이동형|비공개/.test(part)) scan('cctv', field, part, cctv)
+        let pendingPrivate: boolean = false
+        let pendingMobile: boolean = false
+        for (const clause of clauses(part)) {
+          const hasCctv = cctvNoun.test(clause)
+          const isPrivate: boolean = /비공개/.test(clause) || (pendingPrivate && !publicCctv.test(clause))
+          const isMobile: boolean = /이동형/.test(clause) || (pendingMobile && !fixedCctv.test(clause))
+          if (!isPrivate && !isMobile) {
+            for (const match of clause.matchAll(cctv)) words.add(match[0])
+          }
+          pendingPrivate = hasCctv ? false : isPrivate
+          pendingMobile = hasCctv ? false : isMobile
+        }
       }
+      for (const word of words) add('cctv', field, word)
     }
     scan('biometric', '처리 시스템', flow.systems, biometric)
     scan('sensitive', '처리 시스템', flow.systems, biometric)
@@ -106,9 +172,19 @@ export function deriveFacts(flows: readonly Flow[], facts: Readonly<Facts>): Der
     }
     if (!flow.provisions.length) relationship('thirdParty', '제3자 제공처', flow.thirdParties)
     if (!flow.transfers.length) {
-      // 국내 보관(예: 국내 AWS 서울 리전, 국내 서버만 사용)을 적은 부분은 국외 이전의 단서가 아닙니다.
-      for (const word of parts(flow.overseas)) {
-        if (!/국내/.test(word) || /국외|해외/.test(word)) add('overseas', '국외 이전', word)
+      // 국내 보관(예: 국내 AWS 서울 리전, 국내 서버만 사용)을 적은 구절은 국외 이전의 단서가 아닙니다.
+      // 국내 구절 뒤에 이어진 구절은 국외임을 드러내는 말이 있을 때만 그 구절을 근거로 남깁니다(예: 국내 백업 후 미국 AWS US-East 저장).
+      for (const part of parts(flow.overseas)) {
+        if (!domestic.test(part)) { add('overseas', '국외 이전', part); continue }
+        let seenDomestic = false
+        for (const clause of clauses(part)) {
+          if (placeholder.test(clause.replace(/\.$/, ''))) continue
+          const hasDomestic = domestic.test(clause)
+          if (isForeignClause(clause, hasDomestic) || (!hasDomestic && !seenDomestic)) {
+            add('overseas', '국외 이전', clause)
+          }
+          if (hasDomestic) seenDomestic = true
+        }
       }
     }
     for (const [index, row] of flow.provisions.entries()) {
