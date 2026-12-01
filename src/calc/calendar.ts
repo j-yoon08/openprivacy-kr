@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { inScope } from '../assess.ts'
 import type { Catalog, Check } from '../catalog.ts'
 import { evaluate } from '../condition.ts'
-import { addDays, isoTime, seoulDay, today, type WorkspaceData } from '../workspace.ts'
+import { addDays, isoTime, seoulDay, today, InputError, type Evidence, type EvidenceState, type Workspace, type WorkspaceData } from '../workspace.ts'
 
 export interface CalendarEvent {
   kind: 'periodic' | 'evidence' | 'reconfirm' | 'watch'
@@ -23,7 +23,7 @@ export interface CalendarResult {
 type CalendarData = Pick<WorkspaceData, 'profile' | 'answers' | 'evidence'>
 const daySchema = z.iso.date()
 
-// 의무에는 이행일이 없으므로 같은 활동을 묻는 점검의 답변일에 연결한다.
+// 의무에는 이행일이 없으므로 같은 활동을 묻는 점검에 연결한다.
 const obligationChecks = new Map([
   ['gov-internal-plan-review', 'internal-plan'], ['prv-notice', 'usage-notice'],
   ['gov-domestic-agent-cycle', 'domestic-agent'], ['gov-domestic-agent', 'domestic-agent'],
@@ -77,12 +77,35 @@ function watchEvents(catalog: Catalog, asOf: string): CalendarEvent[] {
   return events
 }
 
-/** 정기 일정은 한국 시간 답변일을 기준으로 잡은 계획일이다. 실제 이행일은 작업공간에 없다. */
-export function calendar(catalog: Catalog, data: CalendarData, asOf = today()): CalendarResult {
+/** 파일 증적의 무결성을 검사한 뒤 작업공간 일정을 계산한다. */
+export function workspaceCalendar(workspace: Workspace, asOf = today()): CalendarResult {
+  const data = workspace.load()
+  const states = new Map<string, EvidenceState['state']>()
+  for (const e of data.evidence) {
+    if (e.file) states.set(e.id, workspace.evidenceState(e, asOf).state)
+  }
+  return calendar(workspace.catalog, data, asOf, states)
+}
+
+/** 파일 증적이 있으면 workspace.evidenceState로 확인한 상태를 전달한다. */
+export function calendar(catalog: Catalog, data: CalendarData, asOf = today(),
+  evidenceStates: ReadonlyMap<string, EvidenceState['state']> = new Map()): CalendarResult {
   daySchema.parse(asOf)
   const events = watchEvents(catalog, asOf)
   const unscheduled: CalendarResult['unscheduled'] = []
   const { facts, targets } = data.profile
+  const latestEvidence = new Map<string, Evidence>()
+  for (const e of data.evidence) {
+    const state = evidenceStates.get(e.id)
+    if (e.file && !state) throw new InputError(`증적 ${e.id}의 파일 상태를 먼저 확인하세요.`)
+    if (state === 'missing' || state === 'modified') continue
+    for (const checkId of e.checks) {
+      const previous = latestEvidence.get(checkId)
+      if (!previous || e.collectedOn > previous.collectedOn || (e.collectedOn === previous.collectedOn && e.id < previous.id)) {
+        latestEvidence.set(checkId, e)
+      }
+    }
+  }
   const obligations = new Map(catalog.obligations.map(o => [o.id, o]))
   for (const check of catalog.checks) {
     if (!inScope(check, targets).length) continue
@@ -106,22 +129,24 @@ export function calendar(catalog: Catalog, data: CalendarData, asOf = today()): 
       pending('적용 여부를 판단할 조직 상황을 입력하세요.')
       continue
     }
-    if (!at || answer?.value === undefined) {
-      pending('날짜가 있는 답변이 필요합니다.')
+    const evidence = latestEvidence.get(check.id)
+    const performedOn = evidence?.collectedOn ?? at
+    if (!performedOn || (!evidence && answer?.value === undefined)) {
+      pending('수행 증적이나 날짜가 있는 답변이 필요합니다.')
       continue
     }
     let date: string
     let basis: string
     if (level) {
-      if (answer.value !== 'yes') {
+      if (!evidence && answer?.value !== 'yes') {
         pending('최근 이행 여부와 날짜를 확인하세요.')
         continue
       }
-      date = addMonths(at, level.months)
+      date = addMonths(performedOn, level.months)
       basis = level.basis
     } else {
-      const value = answer.value
-      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+      const value = answer?.value
+      if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)) {
         pending('일정 계산에는 양의 정수 주기가 필요합니다.')
         continue
       }
@@ -131,9 +156,10 @@ export function calendar(catalog: Catalog, data: CalendarData, asOf = today()): 
         pending('적용 주기를 결정할 기준과 조직 상황을 확인하세요.')
         continue
       }
-      const interval = Math.min(rule.lte, value)
-      date = check.unit === '일' ? addDays(at, interval) : addMonths(at, interval)
-      basis = `${rule.basis} · 입력 ${value}${check.unit}, 일정 ${interval}${check.unit}`
+      const interval = Math.min(rule.lte, value ?? rule.lte)
+      date = check.unit === '일' ? addDays(performedOn, interval) : addMonths(performedOn, interval)
+      const current = value === undefined ? '조직 주기 미입력' : `입력 ${value}${check.unit}`
+      basis = `${rule.basis} · ${current}, 일정 ${interval}${check.unit}`
     }
     const effective = /(\d{4}-\d{2}-\d{2}) 시행/.exec(basis)?.[1]
     if (effective && date < effective) {
@@ -145,8 +171,10 @@ export function calendar(catalog: Catalog, data: CalendarData, asOf = today()): 
     if (obligation && evaluate(obligation.when, facts, catalog.conditions) === true) {
       basis = `${basis} · 관련 의무: ${obligation.title} (${obligation.basis})`
     }
+    const anchor = evidence ? `최근 수행 증적 ${evidence.id} 수집일 ${performedOn} 기준`
+      : `${performedOn} 답변일 기준 추정(수행일 증적 없음)`
     events.push({ kind: 'periodic', id: check.id, date, title: `정기 일정 · ${check.need}`,
-      basis: `${basis} · 답변일 ${at} 기준 예상일`, overdue: date < asOf })
+      basis: `${basis} · ${anchor}`, overdue: date < asOf })
   }
   for (const evidence of data.evidence) {
     const date = addDays(evidence.collectedOn, evidence.validDays)

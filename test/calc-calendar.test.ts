@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
-import { calendar, renderCalendar, toIcs } from '../src/calc/calendar.ts'
+import { calendar, renderCalendar, toIcs, workspaceCalendar } from '../src/calc/calendar.ts'
 import type { Answer, WorkspaceData } from '../src/workspace.ts'
-import { catalog } from './helpers.ts'
+import { catalog, workspace } from './helpers.ts'
 
 function data(): Pick<WorkspaceData, 'profile' | 'evidence' | 'answers'> {
   return { profile: { facts: {}, targets: ['pipa', 'ismsp', 'iso'] }, answers: {}, evidence: [] }
@@ -59,6 +61,49 @@ test('답변 재확인은 한국 날짜 기준 1년, 증적은 수집일부터 �
       assert.equal(event?.overdue, late)
     }
   }
+})
+
+test('최근 수행 증적이 답변일보다 우선하며 만료·만료 임박·유효 상태 모두 수행일을 보존한다', () => {
+  const ws = workspace()
+  ws.save('profile', { targets: ['ismsp'], facts: { publicSystem: true } })
+  ws.save('answers', { 'acc-review': { value: 1 } })
+  const meta = { title: '예시 점검', owner: '', checks: ['acc-review', 'ppl-training'], validDays: 40 }
+  const file = { name: 'sample.txt', bytes: Buffer.from('예시 점검 기록') }
+  const latest = ws.addEvidence({ ...meta, collectedOn: '2024-02-29' }, file)
+  ws.addEvidence({ ...meta, collectedOn: '2024-02-01' }, file)
+  ws.addEvidence({ ...meta, checks: ['gov-audit'], collectedOn: '2024-03-10' }, file)
+  const missing = ws.addEvidence({ ...meta, collectedOn: '2024-03-03' }, file)
+  const modified = ws.addEvidence({ ...meta, collectedOn: '2024-03-05' }, file)
+  unlinkSync(join(ws.dir, 'evidence', missing.file!))
+  writeFileSync(join(ws.dir, 'evidence', modified.file!), '변경한 예시')
+  for (const [day, state] of [['2024-03-08', 'valid'], ['2024-03-20', 'expiring'], ['2024-05-01', 'expired']] as const) {
+    assert.equal(ws.evidenceState(latest, day).state, state)
+    const { events } = workspaceCalendar(ws, day)
+    for (const [id, due] of [['acc-review', '2024-03-29'], ['ppl-training', '2025-02-28']] as const) {
+      const event = events.find(e => e.kind === 'periodic' && e.id === id)
+      assert.equal(event?.date, due)
+      assert.ok(event.basis.includes(`최근 수행 증적 ${latest.id} 수집일 2024-02-29 기준`))
+    }
+  }
+})
+
+test('사용할 수행 증적이 없을 때만 한국 시간 답변일을 기준으로 추정한다', () => {
+  const ws = data()
+  ws.answers = { 'ppl-training': answer('yes', '2024-03-30T15:00:00Z') }
+  const base = { title: '예시 기록', owner: '', checks: ['ppl-training'], collectedOn: '2024-04-15', validDays: 365 }
+  ws.evidence = [
+    { ...base, id: 'missing', file: 'missing.txt' }, { ...base, id: 'modified', file: 'modified.txt' },
+    { ...base, id: 'other', checks: ['ops-backup'] },
+  ]
+  const states = new Map([['missing', 'missing'], ['modified', 'modified']] as const)
+  const result = calendar(catalog, ws, '2024-05-01', states)
+  const periodic = result.events.find(e => e.kind === 'periodic' && e.id === 'ppl-training')
+  assert.equal(periodic?.date, '2025-03-31')
+  assert.ok(periodic.basis.includes('답변일 기준 추정(수행일 증적 없음)'))
+  ws.evidence.push({ ...base, id: 'training-link', link: 'https://example.org/training' })
+  const updated = calendar(catalog, ws, '2024-05-01', states)
+  assert.equal(updated.events.find(e => e.kind === 'periodic' && e.id === 'ppl-training')?.date, '2025-04-15')
+  assert.equal(updated.events.find(e => e.kind === 'reconfirm' && e.id === 'ppl-training')?.date, '2025-03-31')
 })
 
 test('적용 불명·미이행·잘못된 시각으로 날짜를 만들지 않고 제외한 점검은 생략한다', () => {
