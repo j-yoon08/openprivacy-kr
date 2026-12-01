@@ -194,6 +194,7 @@ checks:
     severity: high
     effort: M
     type: number
+    zeroPasses: true
     unit: 일
     rules: [{ lte: 10, basis: "개인정보 보호법 제35조③, 시행령 제41조④·⑤(10일)" }]
     fix: [접수·본인확인·처리·통지 담당과 기한을 정합니다., 접수일부터 10일 이내에 열람 또는 연기·거절 통지를 합니다., 처리 대장을 관리합니다.]
@@ -485,6 +486,7 @@ checks:
     severity: med
     effort: M
     type: number
+    zeroPasses: true
     unit: 개월
     rules: [{ lte: 3, basis: "개인정보 보호법 제20조②, 시행령 제15조의2②(3개월 이내)" }]
     fix: [제공받은 개인정보의 수령일을 기록합니다., 수령일부터 3개월 이내에 출처·처리 목적·처리정지 요구권을 서면·문자 등으로 알립니다., 연 2회 이상 정기적으로 제공받으면 동의일부터 연 1회 이상 알립니다.]
@@ -747,6 +749,7 @@ checks:
     severity: high
     effort: M
     type: number
+    zeroPasses: true
     unit: 일
     rules: [{ lte: 10, basis: "개인정보 보호법 제36조②·제37조②, 시행령 제43조③·제44조②(10일)" }]
     fix: [요구 유형별 접수·처리 담당과 기한을 정합니다., 접수일부터 10일 이내에 조치하고 결과 통지서를 보냅니다., 처리 대장으로 기한 준수 여부를 점검합니다.]
@@ -784,6 +787,7 @@ checks:
     severity: med
     effort: S
     type: number
+    zeroPasses: true
     unit: 일
     rules: [{ lte: 30, basis: "개인정보 보호법 제37조의2③, 시행령 제44조의3⑤(30일 이내, 정당한 사유가 있으면 알리고 2회까지 30일씩 연장)" }]
     fix: [거부·설명등요구 접수 창구와 처리 기한을 정합니다., 30일 이내에 서면등으로 조치 결과를 알립니다., 연장이 필요하면 사유를 먼저 알립니다.]
