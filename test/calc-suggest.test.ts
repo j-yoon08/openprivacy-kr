@@ -4,8 +4,9 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { assess } from '../src/assess.ts'
 import { renderSuggestions, suggestAnswers } from '../src/calc/suggest.ts'
-import { collections, type Finding, type Workspace, type WorkspaceData } from '../src/workspace.ts'
+import { collections, type Finding, Workspace, type WorkspaceData } from '../src/workspace.ts'
 import { catalog, day, setup } from './helpers.ts'
+import { root } from '../src/catalog.ts'
 
 function suggestions(ws: Workspace, data = ws.load(), asOf = day) {
   return suggestAnswers(catalog, data, assess(catalog, data, ws, asOf))
@@ -124,10 +125,32 @@ test('실패가 증적과 통과보다 우선한다. 모름과 숫자형을 제�
   assert.equal(policy.sources.length, 3)
   const basis = rows.find(s => s.checkId === 'prv-basis')!
   assert.equal(basis.suggested, 'partial')
-  assert.equal(basis.disagrees, true)
-  assert.match(renderSuggestions(rows), /기존 답변은 해당 없음/)
+  assert.equal(basis.disagrees, false)
   assert.match(renderSuggestions(rows), /기존 답변은 예/)
   assert.equal(data.answers['prv-policy']!.value, ws.load().answers['prv-policy']!.value)
+})
+
+test('예시 쇼핑몰의 log-time 증적은 기존 예 답변의 보충 근거로 표시한다', () => {
+  const ws = new Workspace(join(root, 'examples/sample-shop'), catalog)
+  const log = suggestions(ws).find(s => s.checkId === 'log-time')!
+  assert.equal(log.current, 'yes')
+  assert.equal(log.suggested, 'partial')
+  assert.equal(log.disagrees, false)
+  const markdown = renderSuggestions([log])
+  assert.match(markdown, /보충 근거/)
+  assert.match(markdown, /EV-ntp/)
+  assert.doesNotMatch(markdown, /기존 답변과 다름/)
+})
+
+test('실패는 기존 예·일부 답변과 충돌하고 아니오·해당 없음·미응답에는 충돌을 표시하지 않는다', () => {
+  const { ws, data } = setup({}, { 'prv-policy': { value: 'yes' } })
+  const answer = data.answers['prv-policy']!
+  data.findings = [finding('fail', '가', ['prv-policy'])]
+  for (const value of ['yes', 'partial', 'no', 'na', undefined] as const) {
+    answer.value = value
+    const row = suggestions(ws, data).find(s => s.checkId === 'prv-policy')!
+    assert.equal(row.disagrees, value === 'yes' || value === 'partial', String(value))
+  }
 })
 
 test('금액 충족 답변과 유효 증적은 가입·적립의 근거이며 재확인 대상이나 실패 건은 예로 제안하지 않는다', () => {
