@@ -121,3 +121,46 @@ test('과태료·과징금이 없고 형사처벌 조항만 있으면 그 조항
   assert.doesNotMatch(renderFines(fineOf('prv-cctv-sign')), /형사처벌/)
   assert.doesNotMatch(renderFines(fineOf('sup-monitor')), /형사처벌|제71조/)
 })
+
+test('과태료·과징금이 함께 있어도 연결된 형사처벌 조항을 함께 알린다', () => {
+  const cases: [string, string[]][] = [
+    ['prv-purpose', ['법 제71조제2호']], // 과징금(제64조의2①)과 함께
+    ['prv-pseudonym', ['법 제71조제8호']], // 과태료·과징금과 함께
+    ['prv-request-days', ['법 제73조제1항제1호', '법 제73조제1항제2호']], // 과태료와 함께
+  ]
+  for (const [id, refs] of cases) {
+    const report = fineOf(id)
+    const [gap] = report.gaps
+    assert.ok(gap!.fines.length || gap!.surcharges.length, id)
+    const text = renderFines(report)
+    const line = text.split('\n').find((l) => l.startsWith('형사처벌 조항'))
+    assert.ok(line, `${id}: 형사처벌 조항 줄`)
+    for (const ref of refs) assert.ok(line!.includes(ref), `${id}: ${ref}`)
+    for (const ref of refs) assert.ok(text.includes(`- ${ref} · `), `${id}: ${ref} 조문`)
+  }
+})
+
+test('항 표시 없이 시행령을 인용한 점검은 그 조문의 다른 항 제재를 붙이지 않는다', () => {
+  // 제36조 영 제43조①②, 제37조 영 제44조①: 제36조②·제37조③⑤ 과태료와 제73조 징역은 해당 의무 위반이 아님
+  for (const id of ['prv-rights', 'prv-quality', 'prv-correct-source']) {
+    const [gap] = fineOf(id).gaps
+    for (const label of ['초', '포', '호']) assert.ok(!gap!.fines.some((r) => r.label === label), `${id}: ${label}`)
+    assert.deepEqual(gap!.criminal, [], id)
+    assert.doesNotMatch(renderFines(fineOf(id)), /제73조|형사처벌/, id)
+  }
+  // 제20조 영 제15조의2④ 통지 기록 보관: 제20조①② 미통지(다목)가 아님
+  assert.deepEqual(fineOf('prv-indirect-record').gaps[0]!.fines, [])
+  assert.match(renderFines(fineOf('prv-indirect-record')), /확인할 수 없습니다/)
+  // 항을 정한 점검은 그대로 연결: 제36조②·제37조②
+  const days = fineOf('prv-request-days').gaps[0]!
+  assert.ok(days.fines.some((r) => r.label === '포'))
+  assert.deepEqual(days.criminal.map((s) => s.item), ['① 1호', '① 2호'])
+  // 제29조 항 없는 점검(영 제30조①5)은 항 없이 제29조를 적은 과태료와 계속 연결
+  const log = calculateFines({ checks: [{ ...gapOf('log-retention') }] }, rules).gaps[0]!
+  assert.ok(log.fines.some((r) => /제29조/.test(r.violation)), 'log-retention 제29조 과태료')
+})
+
+test('점검이 항과 호를 정하면 같은 항의 다른 호 과태료는 붙이지 않는다', () => {
+  // 제31조③2 신고: ③1 이사회 의결(퍼목)·①⑩(터목)은 제외
+  assert.deepEqual(fineOf('gov-cpo-report-months').gaps[0]!.fines.map((r) => r.label), ['허'])
+})
