@@ -53,9 +53,11 @@ test('법정 가능성의 두 경우와 일반 의심을 구분하고 가능성�
     assert.equal(notice.deadlineKst, '2027-01-03T23:30:00+09:00')
     for (const item of ['추가로', '유출되지 않았음', '천재지변', '30일 이상']) assert.ok(notice.steps.some((step) => step.includes(item)))
     assert.ok(!notice.steps.some((step) => step.includes('긴급조치')))
-    assert.equal(find(possible, 'confirmedNotice').deadlineKst, null)
-    assert.equal(find(possible, 'breachReport').status, 'notRequired')
   }
+  // 제1호(불법접근·대상 특정 곤란)는 확인된 유출이 없으므로 확정 통지·신고 대상이 아니다.
+  const unidentified = possibleOnly({ possibilityGround: 'unlawfulAccessUnidentified' })
+  assert.equal(find(unidentified, 'confirmedNotice').deadlineKst, null)
+  assert.equal(find(unidentified, 'breachReport').status, 'notRequired')
   assert.equal(find(possibleOnly({ possibilityGround: 'neither' }), 'possibleNotice').deadlineKst, null)
   assert.equal(find(possibleOnly(), 'possibleNotice').status, 'verify')
   assert.match(renderIncident(calculateIncident(possibleOnly())), /해당할 경우 일반 기한 · 2027-01-03T23:30:00\+09:00 \(KST\)/)
@@ -164,4 +166,56 @@ test('잘못된 문자열 입력은 사용자에게 보이는 항목명으로 �
   assert.match(message({ possibleAt: 'x' }), /가능성 인지 일시\(--possible-at\)/)
   assert.match(message({ at: '2026-12-01T15:00', networkAt: '2026-13-01T00:00' }), /침해사고 인지 일시\(--network-at\)/)
   assert.match(message({ at: '2026-12-01T15:00', sensitive: 'maybe' }), /민감정보\(--sensitive\)/)
+})
+
+test('일부 유출 확인을 전제하는 가능성 사유(시행령 제39조의2①2)만 있으면 확정 통지·신고를 해당 없음으로 판정하지 않는다', () => {
+  for (const input of [
+    possibleOnly({ possibilityGround: 'otherSubjectsAtRisk' }),
+    parseIncidentInput({ possibleAt: '2026-12-31T23:30', ground: 'otherSubjectsAtRisk' }),
+  ]) {
+    for (const id of ['confirmedNotice', 'breachReport'] as const) {
+      const item = find(input, id)
+      assert.equal(item.status, 'verify', id)
+      assert.match(item.reason, /제39조의2①\s?제?2호/)
+      assert.match(item.reason, /--at/)
+      assert.match(item.reason, /--subjects/)
+      assert.equal(item.deadlineKst, '2027-01-03T23:30:00+09:00')
+    }
+    const text = renderIncident(calculateIncident(input))
+    assert.match(text, /## 유출등이 확인된 정보주체에게 통지 · 확인 필요/)
+    assert.match(text, /## 개인정보보호위원회 또는 한국인터넷진흥원에 유출등 신고 · 확인 필요/)
+    assert.doesNotMatch(text, /통지 · 해당 없음|유출등 신고 · 해당 없음/)
+  }
+})
+
+test('HTTP 본문처럼 형식이 다른 값도 영어 검증 메시지 없이 한국어 항목명으로 거부한다', () => {
+  const message = (raw: unknown): string => {
+    try { parseIncidentInput(raw as Parameters<typeof parseIncidentInput>[0]) } catch (e) {
+      assert.ok(e instanceof InputError, String(e))
+      assert.doesNotMatch(e.message, /Invalid|expected|received|Too big|string|number/i)
+      return e.message
+    }
+    assert.fail('입력 오류가 나야 합니다')
+  }
+  // null은 모름으로 받아들인다.
+  const nulls = parseIncidentInput({ at: '2026-12-01T15:00', subjects: null, ground: null, sensitive: null, possibleAt: null, networkAt: null, online: null })
+  assert.equal(nulls.confirmed?.affectedSubjects, undefined)
+  assert.equal(nulls.possible, undefined)
+  assert.equal(find(parseIncidentInput({ at: '2026-12-01T15:00', subjects: '1000', sensitive: '   true   ' }), 'breachReport').status, 'required')
+
+  const long = 'x'.repeat(41)
+  assert.match(message({ at: 202612011500 }), /인지 일시\(--at\)/)
+  assert.match(message({ at: '2026-12-01T15:00' + ' '.repeat(30) + 'x' }), /인지 일시\(--at\)/)
+  // 40자를 넘는 문자열은 앞뒤 공백을 빼면 맞는 값이어도 거부한다(HTTP 본문 상한과 같다).
+  assert.match(message({ at: ' '.repeat(30) + '2026-12-01T15:00' }), /인지 일시\(--at\)/)
+  assert.match(message({ at: '2026-12-01T15:00', subjects: ' '.repeat(40) + '1000' }), /확인된 정보주체 수\(--subjects\)/)
+  assert.match(message({ at: '2026-12-01T15:00', online: ' '.repeat(40) + 'true' }), /정보통신서비스 제공 여부\(--online\)/)
+  assert.match(message({ possibleAt: true }), /가능성 인지 일시\(--possible-at\)/)
+  assert.match(message({ at: '2026-12-01T15:00', networkAt: long }), /침해사고 인지 일시\(--network-at\)/)
+  assert.match(message({ possibleAt: '2026-12-01T15:00', ground: 1 }), /가능성 사유\(--ground\)/)
+  assert.match(message({ possibleAt: '2026-12-01T15:00', ground: long }), /가능성 사유\(--ground\)/)
+  assert.match(message({ possibleAt: '2026-12-01T15:00', ground: 'other' }), /가능성 사유\(--ground\)/)
+  for (const subjects of [-1, 1.5, '1'.repeat(41), true, {}, []]) assert.match(message({ at: '2026-12-01T15:00', subjects }), /확인된 정보주체 수\(--subjects\)/)
+  for (const sensitive of [2, long, {}, []]) assert.match(message({ at: '2026-12-01T15:00', sensitive }), /민감정보\(--sensitive\)/)
+  for (const raw of [null, 'text', 3, []]) assert.match(message(raw), /--at.*--possible-at|유출 대응 입력/)
 })
