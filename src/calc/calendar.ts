@@ -198,6 +198,8 @@ export function calendar(catalog: Catalog, data: CalendarData, asOf = today(),
       }
     } else {
       const value = answer?.value
+      // 0이 자동·즉시를 뜻하는 점검은 따로 정기 일정을 둘 필요가 없습니다(답변 재확인은 별도로 남습니다).
+      if (value === 0 && check.zeroPasses === true) continue
       if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)) {
         pending('일정 계산에는 양의 정수 주기가 필요합니다.')
         continue
