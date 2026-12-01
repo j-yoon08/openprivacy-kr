@@ -78,7 +78,7 @@ export function createApp(ws: Workspace, catalog: Catalog): { server: Server; to
         return raw(res, 'text/calendar; charset=utf-8', Buffer.from(calendarIcs(ws)))
       }
       if (req.method === 'POST' && name === 'incident') return send(res, 200, calcJson('incident', calcInput.parse(JSON.parse((await body(req, 20_000)).toString('utf8'))), catalog, ws))
-      if (req.method === 'GET') return send(res, 200, calcJson(name, { event: url.searchParams.get('event') ?? undefined }, catalog, ws))
+      if (req.method === 'GET') return send(res, 200, calcJson(name, { event: url.searchParams.get('event') ?? undefined, basis: url.searchParams.get('basis') ?? undefined }, catalog, ws))
     }
     if (req.method === 'POST' && kind === 'review') {
       const input = reviewInput.parse(JSON.parse((await body(req, 200_000)).toString('utf8')))

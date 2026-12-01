@@ -48,7 +48,7 @@ async function main(): Promise<void> {
       dir: { type: 'string', default: 'openprivacy' }, port: { type: 'string', default: '4820' }, json: { type: 'boolean' }, strict: { type: 'boolean' },
       output: { type: 'string', short: 'o' }, title: { type: 'string' }, text: { type: 'string' }, file: { type: 'string' }, yes: { type: 'string' }, no: { type: 'string' }, full: { type: 'boolean' }, checks: { type: 'string' }, owner: { type: 'string', default: '' }, days: { type: 'string', default: '365' }, help: { type: 'boolean', short: 'h' },
       at: { type: 'string' }, subjects: { type: 'string' }, sensitive: { type: 'boolean' }, unique: { type: 'boolean' }, card: { type: 'boolean' }, external: { type: 'boolean' },
-      'possible-at': { type: 'string' }, ground: { type: 'string' }, online: { type: 'boolean' }, network: { type: 'boolean' }, 'network-at': { type: 'string' }, ics: { type: 'string' }, event: { type: 'string' },
+      'possible-at': { type: 'string' }, ground: { type: 'string' }, online: { type: 'boolean' }, network: { type: 'boolean' }, 'network-at': { type: 'string' }, ics: { type: 'string' }, event: { type: 'string' }, basis: { type: 'string' },
     },
   })
   const [cmd, sub, arg] = positionals

@@ -219,3 +219,16 @@ test('calc 명령: 하위 명령마다 한국어 결과를 내고, 사고 계산
   assert.match(runCalc('incident', { at: '2026-12-01T15:00', subjects: '1500', external: true }, catalog, ws), /2026-12-04T15:00:00\+09:00/)
   assert.throws(() => runCalc('nope', {}, catalog, ws), /calc 하위 명령/)
 })
+
+test('calc retention: 법정 보존 근거는 후보만 안내하고 --basis로 고른 근거만 비교하며, 잘못된 ID는 거절한다', async () => {
+  const { runCalc } = await import('../src/calc/cli.ts')
+  const { ws } = setup()
+  ws.save('flows', [{ id: 'f1', name: '주문 결제', retention: '1개월' }])
+  const hint = runCalc('retention', { event: '2026-12-01' }, catalog, ws)
+  assert.match(hint, /비교할 법정 보존 근거 후보[\s\S]*ecommerce-payment/)
+  const chosen = runCalc('retention', { event: '2026-12-01', basis: 'f1=ecommerce-payment' }, catalog, ws)
+  assert.match(chosen, /결제·재화 공급 기록 · 5년/)
+  assert.doesNotMatch(chosen, /비교할 법정 보존 근거 후보/)
+  assert.throws(() => runCalc('retention', { basis: 'f1=nope' }, catalog, ws), /근거 ID를 확인하세요/)
+  assert.throws(() => runCalc('retention', { basis: 'x=ecommerce-payment' }, catalog, ws), /처리 흐름 ID/)
+})
