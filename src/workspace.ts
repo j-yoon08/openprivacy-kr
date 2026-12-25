@@ -244,15 +244,20 @@ export class Workspace {
           if (numeric !== (typeof a.value === 'number')) throw new InputError(`${id}: ${numeric ? '숫자로' : 'yes/partial/no/na로'} 답해야 합니다`)
         }
         break
-      case 'evidence':
+      case 'evidence': {
+        const seen = new Set<string>()
         for (const e of parsed.data as Evidence[]) {
           e.checks.forEach(known)
-          // ID는 증적 묶음의 파일 이름이 되므로 경로로 해석될 수 없어야 합니다
-          if (!e.id || /[/\\\0]/.test(e.id)) throw new InputError('증적 ID에 경로를 쓸 수 없습니다')
-          if (e.file && e.file !== basename(e.file)) throw new InputError(`${e.id}: 증적 파일 이름에 경로를 쓸 수 없습니다`)
+          // ID와 파일 이름은 증적 폴더·묶음의 파일 이름이 되므로 경로 문자나 .·..를 쓸 수 없습니다
+          if (!e.id) throw new InputError('증적 ID가 비어 있습니다')
+          if (invalidFileName(e.id)) throw new InputError('증적 ID에 경로 문자나 .·..를 쓸 수 없습니다')
+          if (seen.has(e.id)) throw new InputError(`중복된 증적 ID입니다: ${e.id}`)
+          seen.add(e.id)
+          if (e.file && invalidFileName(e.file)) throw new InputError(`${e.id}: 증적 파일 이름에 경로 문자나 .·..를 쓸 수 없습니다`)
           if (e.link && !/^https?:\/\//.test(e.link)) throw new InputError(`${e.id}: 링크는 http(s)만 쓸 수 있습니다`)
         }
         break
+      }
       case 'risks':
         for (const r of parsed.data as Risk[]) if (r.check) known(r.check)
         break
@@ -330,6 +335,10 @@ export function seoulDay(d: Date = new Date()): string {
 
 export function today(): string {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format(new Date())
+}
+
+function invalidFileName(name: string): boolean {
+  return name === '.' || name === '..' || /[/\\\0:]/.test(name)
 }
 
 function sha256(path: string): string {

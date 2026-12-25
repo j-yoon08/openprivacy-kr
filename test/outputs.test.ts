@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { root as repoRoot } from '../src/catalog.ts'
 import { csv, documentKinds, render, type DocumentKind } from '../src/documents.ts'
 import { exportEvidence } from '../src/export.ts'
 import { importProwler, mergeFindings, scanGithub, scanRepo, scanWeb, visibleText } from '../src/scanners.ts'
 import { createApp } from '../src/server.ts'
+import { Workspace } from '../src/workspace.ts'
 import { catalog, day, setup } from './helpers.ts'
 
 test('모든 문서가 빈 작업 폴더에서도 만들어진다', () => {
@@ -265,4 +267,87 @@ test('증적 ID에 경로를 넣어 묶음 폴더 밖에 파일을 쓸 수 없�
   const root = mkdtempSync(join(tmpdir(), 'op-out-'))
   assert.throws(() => exportEvidence(catalog, ws, join(root, 'pack'), day), /증적 ID/)
   assert.ok(!readdirSync(root).some((f) => f.startsWith('escaped')))
+})
+
+test('중복된 증적 ID는 저장과 불러오기에서 거절되어 변조 파일이 유효로 내보내지지 않는다', () => {
+  const { ws } = setup()
+  const src = mkdtempSync(join(tmpdir(), 'op-ev-'))
+  writeFileSync(join(src, 'a.txt'), 'orig')
+  writeFileSync(join(src, 'b.txt'), 'ok')
+  const bad = ws.addEvidence({ title: '변조', checks: ['gov-policy'], owner: '', collectedOn: day, validDays: 365 }, { path: join(src, 'a.txt') })
+  const good = ws.addEvidence({ title: '정상', checks: ['gov-policy'], owner: '', collectedOn: day, validDays: 365 }, { path: join(src, 'b.txt') })
+  writeFileSync(join(ws.dir, 'evidence', bad.file!), 'tampered')
+  assert.throws(() => ws.save('evidence', [bad, { ...good, id: bad.id }]), /중복/)
+  const yaml = join(ws.dir, 'evidence.yaml')
+  writeFileSync(yaml, readFileSync(yaml, 'utf8').replace(`id: ${good.id}`, `id: ${bad.id}`))
+  assert.throws(() => ws.load(), /중복/)
+  const out = join(mkdtempSync(join(tmpdir(), 'op-out-')), 'pack')
+  assert.throws(() => exportEvidence(catalog, ws, out, day), /중복/)
+  assert.ok(!existsSync(out))
+})
+
+test('증적 묶음에서 서로 다른 항목의 내보내기 파일 이름이 겹치면 아무것도 쓰지 않고 거절한다', () => {
+  const { ws } = setup()
+  const evDir = join(ws.dir, 'evidence')
+  writeFileSync(join(evDir, 'ok.txt'), 'keep')
+  writeFileSync(join(evDir, 'a-b.txt'), 'first')
+  writeFileSync(join(evDir, 'b.txt'), 'second')
+  const base = { checks: ['gov-policy'], owner: '', collectedOn: day, validDays: 365 }
+  ws.save('evidence', [
+    { ...base, id: 'EV-0', title: '먼저', file: 'ok.txt' },
+    { ...base, id: 'EV-1', title: '첫째', file: 'a-b.txt' },
+    { ...base, id: 'EV-1-a', title: '둘째', file: 'b.txt' },
+  ])
+  const out = join(mkdtempSync(join(tmpdir(), 'op-out-')), 'pack')
+  assert.throws(() => exportEvidence(catalog, ws, out, day), /겹칩니다/)
+  assert.ok(!existsSync(out))
+  const emptyOut = mkdtempSync(join(tmpdir(), 'op-out-empty-'))
+  assert.throws(() => exportEvidence(catalog, ws, emptyOut, day), /겹칩니다/)
+  assert.deepEqual(readdirSync(emptyOut), [])
+  writeFileSync(join(evDir, 'EV-1.txt'), 'same')
+  ws.save('evidence', [
+    { ...base, id: 'EV', title: '접두사', file: 'EV-1.txt' },
+    { ...base, id: 'EV-1', title: '일치', file: 'EV-1.txt' },
+  ])
+  assert.throws(() => exportEvidence(catalog, ws, out, day), /겹칩니다/)
+  assert.ok(!existsSync(out))
+})
+
+test('증적 묶음 내보내기가 검증에서 실패하면 출력 폴더를 만들지 않아 수정 후 재시도할 수 있다', () => {
+  const { ws } = setup()
+  const src = join(mkdtempSync(join(tmpdir(), 'op-ev-')), 'a.txt')
+  writeFileSync(src, 'ok')
+  const e = ws.addEvidence({ title: '정책', checks: ['gov-policy'], owner: '', collectedOn: day, validDays: 365 }, { path: src })
+  const yaml = join(ws.dir, 'evidence.yaml')
+  const orig = readFileSync(yaml, 'utf8')
+  writeFileSync(yaml, orig.replace(`id: ${e.id}`, 'id: ../bad'))
+  const out = join(mkdtempSync(join(tmpdir(), 'op-out-')), 'pack')
+  assert.throws(() => exportEvidence(catalog, ws, out, day), /증적 ID/)
+  assert.ok(!existsSync(out))
+  writeFileSync(yaml, orig)
+  assert.deepEqual(exportEvidence(catalog, ws, out, day), { files: 1, skipped: 0 })
+})
+
+test('증적 ID와 파일 이름은 .·..·역슬래시·NUL·콜론을 거절하고, 한글 이름·addEvidence·예시 폴더는 동작한다', () => {
+  const { ws } = setup()
+  const base = { title: '정책', checks: ['gov-policy'], owner: '', collectedOn: day, validDays: 365 }
+  for (const bad of ['.', '..', 'a\\b', 'a\0b', 'C:foo', 'a:b', 'a/b']) {
+    assert.throws(() => ws.save('evidence', [{ ...base, id: bad }]), /증적 ID/, `bad id: ${JSON.stringify(bad)}`)
+    assert.throws(() => ws.save('evidence', [{ ...base, id: 'EV-ok', file: bad }]), /경로/, `bad file: ${JSON.stringify(bad)}`)
+  }
+  const yaml = join(ws.dir, 'evidence.yaml')
+  writeFileSync(yaml, `- { id: EV-ok, title: 정책, checks: [gov-policy], collectedOn: "${day}", file: ".." }\n`)
+  assert.throws(() => ws.load(), /경로/)
+  const evDir = join(ws.dir, 'evidence')
+  writeFileSync(join(evDir, '보안정책_v1.2 (최종).pdf'), 'kr')
+  ws.save('evidence', [{ ...base, id: '증적-1.0', file: '보안정책_v1.2 (최종).pdf' }])
+  assert.equal(ws.load().evidence[0]!.file, '보안정책_v1.2 (최종).pdf')
+  const added = ws.addEvidence(base, { name: '개인정보_내부관리계획.pdf', bytes: Buffer.from('pdf') })
+  assert.match(added.file!, /^EV-[0-9a-f]{8}\.pdf$/)
+  const out = join(mkdtempSync(join(tmpdir(), 'op-out-')), 'pack')
+  assert.deepEqual(exportEvidence(catalog, ws, out, day), { files: 2, skipped: 0 })
+  const sample = new Workspace(join(repoRoot, 'examples', 'sample-shop'), catalog)
+  assert.equal(sample.load().evidence[0]!.id, 'EV-ntp')
+  const sampleOut = join(mkdtempSync(join(tmpdir(), 'op-sample-')), 'pack')
+  assert.deepEqual(exportEvidence(catalog, sample, sampleOut, day), { files: 1, skipped: 0 })
 })
