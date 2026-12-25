@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { assess, statusNames } from './assess.ts'
 import type { Catalog } from './catalog.ts'
 import { csv } from './documents.ts'
-import { InputError, type Workspace } from './workspace.ts'
+import { InputError, type Evidence, type Workspace } from './workspace.ts'
 
 const stateNames = { valid: '유효', expiring: '30일 내 만료', expired: '만료', missing: '파일 없음', modified: '내용 변경됨' }
 
@@ -14,22 +14,29 @@ const stateNames = { valid: '유효', expiring: '30일 내 만료', expired: '�
 export function exportEvidence(catalog: Catalog, ws: Workspace, out: string, today: string): { files: number; skipped: number } {
   const dir = resolve(out)
   if (existsSync(dir) && readdirSync(dir).length) throw new InputError(`비어 있지 않은 폴더입니다: ${dir}`)
-  mkdirSync(join(dir, 'files'), { recursive: true, mode: 0o700 })
   const data = ws.load()
   const a = assess(catalog, data, ws, today)
   const byCheck = new Map(catalog.checks.map((c) => [c.id, c]))
   const states = new Map(data.evidence.map((e) => [e.id, ws.evidenceState(e, today)]))
-  let files = 0
   let skipped = 0
-  const copied = new Map<string, string>()
+  const plan: { e: Evidence; name: string }[] = []
+  const used = new Map<string, string>()
   for (const e of data.evidence) {
     if (!e.file) continue
     const s = states.get(e.id)!.state
     if (s === 'missing' || s === 'modified') { skipped++; continue }
     const name = e.file.startsWith(e.id) ? e.file : `${e.id}-${e.file}`
-    copyFileSync(join(ws.dir, 'evidence', e.file), join(dir, 'files', name))
+    const key = name.normalize('NFC').toLowerCase()
+    const prev = used.get(key)
+    if (prev) throw new InputError(`증적 묶음 파일 이름이 겹칩니다(${name}): ${prev}, ${e.id}`)
+    used.set(key, e.id)
+    plan.push({ e, name })
+  }
+  mkdirSync(join(dir, 'files'), { recursive: true, mode: 0o700 })
+  const copied = new Map<string, string>()
+  for (const { e, name } of plan) {
+    copyFileSync(join(ws.dir, 'evidence', e.file!), join(dir, 'files', name))
     copied.set(e.id, `files/${name}`)
-    files++
   }
   const maps = (ids: string[], fw: 'ismsp' | 'pipa' | 'iso') => [...new Set(ids.flatMap((id) => byCheck.get(id)?.map[fw] ?? []))].join(', ')
   writeFileSync(join(dir, '증적목록.csv'), csv([
@@ -52,5 +59,5 @@ export function exportEvidence(catalog: Catalog, ws: Workspace, out: string, tod
       }),
     ]))
   }
-  return { files, skipped }
+  return { files: plan.length, skipped }
 }
