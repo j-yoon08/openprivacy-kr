@@ -247,6 +247,8 @@ export class Workspace {
       case 'evidence':
         for (const e of parsed.data as Evidence[]) {
           e.checks.forEach(known)
+          // ID는 증적 묶음의 파일 이름이 되므로 경로로 해석될 수 없어야 합니다
+          if (!e.id || /[/\\\0]/.test(e.id)) throw new InputError('증적 ID에 경로를 쓸 수 없습니다')
           if (e.file && e.file !== basename(e.file)) throw new InputError(`${e.id}: 증적 파일 이름에 경로를 쓸 수 없습니다`)
           if (e.link && !/^https?:\/\//.test(e.link)) throw new InputError(`${e.id}: 링크는 http(s)만 쓸 수 있습니다`)
         }

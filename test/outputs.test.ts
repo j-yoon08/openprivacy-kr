@@ -253,3 +253,16 @@ test('검증 2차: 음수 거절, --basis 중복·형식 오류, URL의 + 공백
   assert.equal(statSync(ics).mode & 0o777, 0o600)
   assert.throws(() => runCalc('calendar', { ics }, catalog, ws), /이미 있는 파일/)
 })
+
+test('증적 ID에 경로를 넣어 묶음 폴더 밖에 파일을 쓸 수 없다', () => {
+  const { ws } = setup()
+  const src = join(mkdtempSync(join(tmpdir(), 'op-ev-')), 'a.txt')
+  writeFileSync(src, 'x')
+  const e = ws.addEvidence({ title: '정책', checks: ['gov-policy'], owner: '', collectedOn: day, validDays: 365 }, { path: src })
+  for (const id of ['../../escaped', '..\\escaped', '']) assert.throws(() => ws.save('evidence', [{ ...e, id }]), /증적 ID/)
+  const yaml = join(ws.dir, 'evidence.yaml')
+  writeFileSync(yaml, readFileSync(yaml, 'utf8').replace(`id: ${e.id}`, 'id: ../../escaped'))
+  const root = mkdtempSync(join(tmpdir(), 'op-out-'))
+  assert.throws(() => exportEvidence(catalog, ws, join(root, 'pack'), day), /증적 ID/)
+  assert.ok(!readdirSync(root).some((f) => f.startsWith('escaped')))
+})
